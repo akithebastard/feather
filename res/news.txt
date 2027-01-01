@@ -1,3 +1,9 @@
+1.0.5
+	Light YouTube: suggestions, Show more and everything else stay clickable after the comments load.
+	Light YouTube: like and dislike comments with their own buttons, no menu in between.
+	Light YouTube: the comment button opens a small reply bar right under the comment.
+	Light YouTube: "^ 5 replies" under a comment opens and closes its replies.
+	Light YouTube: the three dots menu of a comment no longer draws the comments over the description.
 1.0.4
 	The patch notes have a proper big box now, with everything that changed in earlier versions too.
 1.0.3

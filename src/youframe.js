@@ -40,6 +40,14 @@ if (location.hostname === 'm.youtube.com' && self === top) (() => {
     .wr-watch ytm-engagement-panel:has(.engagement-panel-comments-section){position:absolute!important;top:var(--wr-y)!important;left:16px!important;right:auto!important;bottom:auto!important;width:calc(var(--main) + 8px)!important;height:auto!important;max-height:none!important;transform:none!important;z-index:1!important;background:none!important}
     .wr-watch .engagement-panel-comments-section,.wr-watch .engagement-panel-comments-section :is(.engagement-panel-section-list-background,.engagement-panel-container,.engagement-panel-content-wrapper){position:static!important;width:auto!important;height:auto!important;max-height:none!important;overflow:visible!important;transform:none!important;background:none!important;box-shadow:none!important}
     .wr-watch .engagement-panel-comments-section .engagement-panel-section-list-header{position:static!important;background:none!important;border:0!important}.wr-watch .engagement-panel-comments-section .engagement-panel-section-list-header>:last-child:has(button){display:none!important}
+    .wr-quiet :is(#menu,#dialog-container){opacity:0!important;pointer-events:none!important}.wr-quiet body{position:static!important;overflow:visible!important}
+    .wr-watch .YtmCommentRendererContent{cursor:default;user-select:text}
+    .wr-watch .YtmCommentRendererIcons{width:auto!important;min-width:20px;height:32px!important;padding:0 8px;border-radius:16px;cursor:pointer}.wr-watch .YtmCommentRendererIcons:first-child{margin-left:-8px}.wr-watch .YtmCommentRendererIcons:hover{background:rgba(128,128,128,.25)}
+    .wr-watch .wr-more{display:flex;align-items:center;gap:6px;height:36px;margin:0 0 4px 48px;padding:0 14px 0 10px;border:0;border-radius:18px;background:none;color:#065fd4;font:500 14px Roboto,sans-serif;cursor:pointer}.wr-dark .wr-more{color:#3ea6ff}.wr-more:hover{background:rgba(62,166,255,.2)}
+    .wr-more svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.wr-open>.wr-more svg,.wr-open>*>.wr-more svg{transform:rotate(180deg)}
+    .wr-watch ytm-comment-thread-renderer:not(.wr-open) ytm-comment-replies-renderer{display:none!important}
+    #wr-reply{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin:4px 16px 12px 56px;font:14px/20px Roboto,sans-serif}#wr-reply textarea{flex:1 0 100%;box-sizing:border-box;field-sizing:content;min-height:30px;max-height:200px;padding:4px 0;border:0;border-bottom:1px solid rgba(128,128,128,.6);outline:0;background:none;color:inherit;font:inherit;resize:none}#wr-reply textarea:focus{border-color:currentColor}
+    #wr-reply button{height:36px;padding:0 16px;border:0;border-radius:18px;background:none;color:inherit;font:500 14px Roboto,sans-serif;cursor:pointer}#wr-reply button:hover{background:rgba(128,128,128,.25)}#wr-reply button:last-child{background:#065fd4;color:#fff}.wr-dark #wr-reply button:last-child{background:#3ea6ff;color:#0f0f0f}#wr-reply button:disabled{opacity:.4;pointer-events:none}
     }`);
   const el = (tag, id, text) => { const e = document.createElement(tag); if (id) e.id = id; if (text) e.textContent = text; return e; }, $ = s => document.querySelector(s);
   // Addresses, #tags and times in the description become links; everything else stays plain text.
@@ -65,9 +73,56 @@ if (location.hostname === 'm.youtube.com' && self === top) (() => {
     const face = $('.ytChannelBarHeaderViewModelAvatar')?.closest('yt-channel-bar-header-view-model'); let name = $('#wr-name'); if (face && !name) { name = el('a', 'wr-name'); face.after(name); }
     if (name && name.textContent !== info.author) { name.textContent = info.author; name.href = '/channel/' + info.channelId; }
   }
-  const place = () => { if (desc?.isConnected) document.documentElement.style.setProperty('--wr-y', Math.round(desc.getBoundingClientRect().bottom + scrollY + 12) + 'px'); };
+  // Measured from the page, not with scrollY: YouTube pins the page while a menu is open and scrollY is 0 then.
+  const place = () => { if (desc?.isConnected) document.documentElement.style.setProperty('--wr-y', Math.round(desc.getBoundingClientRect().bottom - document.body.getBoundingClientRect().top + 12) + 'px'); };
+  // YouTube's own comment menu does the work (sign-in, sending, errors), unseen; whatever it does not offer as expected opens it as usual.
+  const wait = async (find, ms) => { for (const end = Date.now() + ms; ;) { const got = find(); if (got || Date.now() > end) return got; await new Promise(f => setTimeout(f, 30)); } };
+  const quiet = on => document.documentElement.classList.toggle('wr-quiet', on); let busy = false, native = false;
+  const itemsOf = box => box.closest('ytm-comment-renderer')?.data?.actionMenu?.menuRenderer?.items || [];
+  const find = (items, key) => items.flatMap((item, i) => { const t = JSON.stringify(item); return t.includes(key) && !t.includes('confirmDialog') ? [i] : []; });
+  async function choose(box, at, then) {
+    if (busy) return false; busy = true; quiet(true); let ok = false;
+    try {
+      native = true; box.click(); native = false; const all = () => document.querySelectorAll('#menu .menu-item-button');
+      if (await wait(() => all().length > at, 1500)) { all()[at].click(); ok = !!await wait(() => !$('#menu .menu-item-button'), 1500); if (ok && then) ok = await then(); }
+    } finally { native = busy = false; quiet(false); } return ok;
+  }
+  function reply(box, at) {
+    const comment = box.closest('ytm-comment-renderer'), old = $('#wr-reply'), same = old?.previousElementSibling === comment; old?.remove(); if (same) return;
+    const form = el('div', 'wr-reply'), text = el('textarea'), no = el('button', '', 'Cancel'), yes = el('button', '', 'Reply'); text.rows = 1; text.placeholder = 'Add a reply...'; yes.disabled = true; form.append(text, no, yes);
+    text.oninput = () => { yes.disabled = !text.value.trim(); }; no.onclick = () => form.remove(); text.onkeydown = e => { if (e.key === 'Escape') form.remove(); };
+    yes.onclick = async () => {
+      yes.disabled = true; const sent = await choose(box, at, async () => {
+        const field = await wait(() => $('#dialog-container textarea'), 2000); if (!field) return false;
+        field.value = text.value; field.dispatchEvent(new Event('input', { bubbles: true })); const both = document.querySelectorAll('#dialog-container .dialog-flex-button button'); if (both.length !== 2) return false; await wait(() => !both[1].disabled, 500); both[1].click();
+        return !!await wait(() => !field.isConnected, 8000);
+      }); if (sent) { form.remove(); comment.closest('ytm-comment-thread-renderer')?.classList.add('wr-open'); } else yes.disabled = false;
+    };
+    comment.after(form); text.focus();
+  }
+  addEventListener('click', e => {
+    const box = e.target.closest?.('.YtmCommentRendererContent'); if (!box || native || !document.documentElement.classList.contains('wr-watch') || innerWidth < 1000 || e.target.closest('a') || e.target.closest('button') !== box) return;
+    const icons = [...box.querySelectorAll('.YtmCommentRendererIcons')], which = icons.indexOf(e.target.closest('.YtmCommentRendererIcons')); const items = itemsOf(box);
+    if (which >= 0 && !items.length) return; // signed out: YouTube asks to sign in
+    if (which < 0) { e.stopImmediatePropagation(); return; }
+    let votes = find(items, 'updateCommentVoteAction'); if (votes.length !== 2) votes = find(items, 'performCommentActionEndpoint'); const answer = find(items, 'createCommentReplyDialogEndpoint')[0];
+    if (which < 2 ? votes.length !== 2 : answer === undefined) return;
+    e.stopImmediatePropagation(); if (which < 2) choose(box, votes[which]); else reply(box, answer);
+  }, true);
+  const arrow = () => { const NS = 'http://www.w3.org/2000/svg', v = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path'); v.setAttribute('viewBox', '0 0 24 24'); v.setAttribute('aria-hidden', 'true'); p.setAttribute('d', 'm6 15 6-6 6 6'); v.append(p); return v; };
+  // "^ 5 replies" under a comment: loads and shows the answers, a second click hides them.
+  function threads() {
+    const page = $('.page-container[inert]'); if (page) page.inert = false; // YouTube switches everything beside an open comment panel off; here both are in use
+    for (const t of document.querySelectorAll('ytm-comment-thread-renderer')) {
+      const answers = t.querySelector('ytm-comment-replies-renderer'), data = t.querySelector('ytm-comment-renderer')?.data; let more = t.querySelector('.wr-more'); if (!answers || !data || !(data.repliesCount || data.replyCount || answers.querySelector('ytm-comment-renderer'))) { more?.remove(); continue; }
+      if (more && more.of === data.commentId) { more.ariaExpanded = t.classList.contains('wr-open'); continue; }
+      if (more) t.classList.remove('wr-open'); else { more = el('button'); more.className = 'wr-more'; answers.before(more); } more.of = data.commentId;
+      const label = el('span', '', data.repliesCount?.runs?.map(r => r.text).join('') || 'Replies'); more.replaceChildren(arrow(), label);
+      more.onclick = () => { const open = t.classList.toggle('wr-open'); if (open && !answers.querySelector('ytm-comment-renderer')) answers.querySelector('button')?.click(); };
+    }
+  }
   function comments() {
-    const there = $('ytm-engagement-panel:has(.engagement-panel-comments-section)'); document.documentElement.classList.toggle('wr-said', !!there); if (there) return;
+    const there = $('ytm-engagement-panel:has(.engagement-panel-comments-section)'); document.documentElement.classList.toggle('wr-said', !!there); if (there) { threads(); return; }
     const teaser = $('yt-video-metadata-carousel-view-model'); if (!teaser || $('ytm-engagement-panel') || tries > 3 || Date.now() - asked < 2500) return;
     if (scrollY > 40 || teaser.getBoundingClientRect().bottom < innerHeight) { asked = Date.now(); tries++; teaser.click(); }
   }

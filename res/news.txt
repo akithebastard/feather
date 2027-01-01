@@ -1,3 +1,5 @@
+1.1.2
+	These patch notes scroll smoothly now, and the bar on the right can be dragged.
 1.1.1
 	A volume slider in the small YouTube player.
 	Bookmarks can be edited: name, address and icon. Press the pencil on the Bookmarks page, or right-click one in the bar.

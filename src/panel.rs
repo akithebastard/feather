@@ -3,7 +3,7 @@ use crate::*;
 use windows::Win32::Graphics::Gdi::*;
 
 pub struct Menu { hwnd: HWND, items: Vec<(usize, String)>, pick: Option<usize>, done: Option<usize>, front: HWND }
-pub struct Card { hwnd: HWND, title: String, say: String, boxes: Vec<(String, HWND)>, buttons: Vec<String>, at: usize, ring: bool, hot: Option<usize>, done: Option<usize>, side: bool, /** The big box with the patch notes, and how far it is rolled. */ roll: Option<i32>, /** Where it is gliding to, and since when. */ to: i32, glide: Option<std::time::Instant> }
+pub struct Card { hwnd: HWND, title: String, say: String, boxes: Vec<(String, HWND)>, buttons: Vec<String>, at: usize, ring: bool, hot: Option<usize>, done: Option<usize>, side: bool, /** The big box with the patch notes, and how far it is rolled. */ roll: Option<i32>, /** Where it is gliding to, and since when. */ to: i32, glide: Option<std::time::Instant>, /** The notes' lines, top and height each, for one width; measuring all of them for every picture is slow. */ plan: std::cell::RefCell<(i32, Vec<(i32, i32)>)>, /** The bar is being dragged: where the mouse holds it. */ grip: Option<i32> }
 
 /// Handles messages until `done`; false when the program is ending.
 pub fn pump(done: impl Fn() -> bool) -> bool { unsafe {
@@ -75,19 +75,30 @@ const WIDE: i32 = 400;
 pub fn card(title: &str, say: &str, boxes: &[(&str, &str, bool)], buttons: &[&str], side: bool) -> Option<(usize, Vec<String>)> { open(title, say, boxes, buttons, side, None) }
 /// The patch notes, in a box as high as the window. Lines with a tab in front belong to the version above them.
 pub fn news(title: &str, notes: &str) { open(title, notes, &[], &["Got it"], false, Some(0)); }
-/// Draws the patch notes from `y` on, or only measures them. Returns their height.
-fn notes(a: &App, d: HDC, s: &str, x: i32, w: i32, y: Option<i32>) -> i32 {
-    let mut t = 0; for l in s.lines() { let (point, l) = (l.starts_with('\t'), l.trim_start()); let (f, left, c) = if point { (a.mid, px(20), a.look.soft) } else { t += if t > 0 { px(20) } else { 0 }; (a.head, 0, a.look.ink) };
-        let r = RECT { left: x + left, top: y.unwrap_or(0) + t, right: x + w, bottom: 1 << 20 }; let h = lines(d, RECT { bottom: 0, ..r }, l, None, f); if y.is_some() { if point { lines(d, RECT { left: x + px(2), ..r }, "\u{2022}", Some(a.look.mark), f); } lines(d, RECT { bottom: r.top + h, ..r }, l, Some(c), f); } t += h + px(8); } t
-}
+/// A line of the patch notes: whether it is a point, the text, its font, its left edge and its colour.
+fn note_line<'a>(a: &App, l: &'a str) -> (bool, &'a str, HFONT, i32, COLORREF) { if l.starts_with('\t') { (true, l.trim_start(), a.mid, px(20), a.look.soft) } else { (false, l, a.head, 0, a.look.ink) } }
+/// Draws the lines of the patch notes that are in sight.
+fn notes(a: &App, d: HDC, c: &Card, v: &RECT, at: i32) { for (l, &(y, h)) in c.say.lines().zip(&c.plan.borrow().1) { let top = v.top + y - at; if top + h <= v.top { continue; } if top >= v.bottom { break; }
+    let (point, l, f, left, ink) = note_line(a, l); let r = RECT { left: v.left + left, top, right: v.right, bottom: top + h }; if point { lines(d, RECT { left: v.left + px(2), ..r }, "\u{2022}", Some(a.look.mark), f); } lines(d, r, l, Some(ink), f); } }
 /// Where the notes are in the big box, and how far they can roll.
-fn notes_view(a: &App, d: HDC, s: &str, r: &RECT) -> (RECT, i32) { let v = RECT { left: px(40), top: px(176).min(r.bottom / 3), right: r.right - px(40), bottom: r.bottom - px(84) }; (v, (notes(a, d, s, v.left, v.right - v.left, None) - (v.bottom - v.top)).max(0)) }
+fn notes_view(a: &App, d: HDC, c: &Card, r: &RECT) -> (RECT, i32) {
+    let v = RECT { left: px(40), top: px(176).min(r.bottom / 3), right: r.right - px(40), bottom: r.bottom - px(84) }; let w = v.right - v.left; let mut p = c.plan.borrow_mut();
+    if p.0 != w || p.1.is_empty() { let mut t = 0; *p = (w, c.say.lines().map(|l| { let (point, l, f, left, _) = note_line(a, l); if !point && t > 0 { t += px(20); } let y = t; let h = lines(d, RECT { right: w - left, ..Default::default() }, l, None, f); t += h + px(8); (y, h) }).collect()); }
+    let all = p.1.last().map_or(0, |l| l.0 + l.1 + px(8)); (v, (all - (v.bottom - v.top)).max(0))
+}
+/// The bar beside the notes: how long it is and how far it can go.
+fn notes_bar(v: &RECT, max: i32) -> (i32, i32) { let all = v.bottom - v.top; let t = (all * all / (all + max).max(1)).max(px(30)); (t, all - t) }
+/// Sends the notes of a box somewhere; they glide there.
+fn roll_to(h: HWND, r: &RECT, to: impl FnOnce(&mut Card, &RECT, i32) -> Option<i32>) { unsafe {
+    let d = GetDC(None); let start = app(|a| { let Some(i) = a.cards.iter().position(|c| c.hwnd == h && c.roll.is_some()) else { return false }; let (v, max) = notes_view(a, d, &a.cards[i], r); let c = &mut a.cards[i]; let Some(to) = to(c, &v, max) else { return false }; c.to = to.clamp(0, max); c.glide.replace(c.glide.unwrap_or_else(std::time::Instant::now)).is_none() });
+    ReleaseDC(None, d); if start { let _ = PostMessageW(Some(h), WM_GLIDE, WPARAM(0), LPARAM(0)); }
+} }
 fn open(title: &str, say: &str, boxes: &[(&str, &str, bool)], buttons: &[&str], side: bool, roll: Option<i32>) -> Option<(usize, Vec<String>)> { unsafe {
     let (owner, f) = app(|a| (a.hwnd, a.font)); let d = GetDC(None); let tall = if say.is_empty() { 0 } else { lines(d, RECT { right: px(WIDE - 44), ..Default::default() }, say, None, f).min(px(380)) + px(8) }; ReleaseDC(None, d);
     let h = make(w!("FeatherCard"), &format!("{title}\n{say}\n{}", buttons.join(" | ")), px(WIDE), px(20 + 28 + 14 + 36 + 20) + tall + px(68) * boxes.len() as i32 + if boxes.is_empty() { 0 } else { px(10) })?; soften(h); let me: Option<HINSTANCE> = GetModuleHandleW(None).ok().map(Into::into);
     let edits = boxes.iter().enumerate().filter_map(|(i, (name, v, secret))| { let e = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), &HSTRING::from(*v), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | if *secret { ES_PASSWORD as u32 } else { 0 }), px(36), px(90) + tall + px(68) * i as i32, px(WIDE - 72), px(22), Some(h), None, me, None).ok()?;
         SendMessageW(e, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1))); if *secret { SendMessageW(e, EM_SETPASSWORDCHAR, Some(WPARAM(0x2022)), None); } Some((name.to_string(), e)) }).collect::<Vec<_>>();
-    let first = edits.first().map(|e| e.1); let n = edits.len(); app(|a| a.cards.push(Card { hwnd: h, title: title.into(), say: say.into(), boxes: edits, buttons: buttons.iter().map(|b| b.to_string()).collect(), at: if side { n } else { 0 }, ring: false, hot: None, done: None, side, roll, to: 0, glide: None }));
+    let first = edits.first().map(|e| e.1); let n = edits.len(); app(|a| a.cards.push(Card { hwnd: h, title: title.into(), say: say.into(), boxes: edits, buttons: buttons.iter().map(|b| b.to_string()).collect(), at: if side { n } else { 0 }, ring: false, hot: None, done: None, side, roll, to: 0, glide: None, plan: Default::default(), grip: None }));
     place_cards(); let _ = ShowWindow(h, SW_SHOWNOACTIVATE); if !side && GetForegroundWindow() == owner { let _ = SetForegroundWindow(h); if let Some(e) = first { let _ = SetFocus(Some(e)); SendMessageW(e, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))); } else { let _ = SetFocus(Some(h)); } }
     let alive = pump(|| app(|a| a.cards.iter().all(|c| c.hwnd != h || c.done.is_some()))); let c = app(|a| a.cards.iter().position(|c| c.hwnd == h).map(|i| a.cards.remove(i)))?; let said = c.boxes.iter().map(|b| typed(b.1)).collect(); let _ = DestroyWindow(h);
     c.done.filter(|d| alive && *d < c.buttons.len()).map(|d| (d, said))
@@ -114,13 +125,15 @@ unsafe extern "system" fn card_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
     let _w = enter(h);
     let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); let hit = |l: LPARAM| { let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32); app(|a| { let c = a.cards.iter().find(|c| c.hwnd == h)?; (0..c.buttons.len()).find(|i| inside(&card_button(a, c, *i, &r), x, y)) }) };
     match m {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => { let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32); roll_to(h, &r, |c, v, max| { let (t, free) = notes_bar(v, max); if max == 0 || x < r.right - px(32) || y < v.top || y >= v.bottom { return None; }
+            let top = v.top + free * c.roll? / max; let on = (top..top + t).contains(&y); c.grip = Some(if on { y - top } else { t / 2 }); SetCapture(h); if on { None } else { Some((y - t / 2 - v.top) * max / free.max(1)) } }); let _ = InvalidateRect(Some(h), None, false); }
+        WM_MOUSEMOVE if w.0 & 1 != 0 && app(|a| a.cards.iter().any(|c| c.hwnd == h && c.grip.is_some())) => { let y = (l.0 >> 16) as i16 as i32; roll_to(h, &r, |c, v, max| Some((y - c.grip? - v.top) * max / notes_bar(v, max).1.max(1))); }
         WM_MOUSEMOVE => { let i = hit(l); if app(|a| a.cards.iter_mut().find(|c| c.hwnd == h).is_some_and(|c| std::mem::replace(&mut c.hot, i) != i)) { let _ = InvalidateRect(Some(h), None, false); } let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
         WM_MOUSELEAVE => { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.hot = None }); let _ = InvalidateRect(Some(h), None, false); }
+        WM_LBUTTONUP if app(|a| a.cards.iter_mut().any(|c| c.hwnd == h && c.grip.take().is_some())) => { let _ = ReleaseCapture(); let _ = InvalidateRect(Some(h), None, false); }
         WM_LBUTTONUP => if let Some(i) = hit(l) { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.done = Some(i) }); },
         WM_ERASEBKGND => return LRESULT(1),
-        WM_MOUSEWHEEL => { let d = GetDC(None); let by = (w.0 >> 16) as i16 as i32 * px(100) / 120;
-            let start = app(|a| { let Some((i, to)) = a.cards.iter().position(|c| c.hwnd == h && c.roll.is_some()).map(|i| (i, (a.cards[i].to - by).clamp(0, notes_view(a, d, &a.cards[i].say, &r).1))) else { return false }; let c = &mut a.cards[i]; c.to = to; c.glide.replace(c.glide.unwrap_or_else(std::time::Instant::now)).is_none() });
-            ReleaseDC(None, d); if start { let _ = PostMessageW(Some(h), WM_GLIDE, WPARAM(0), LPARAM(0)); } }
+        WM_MOUSEWHEEL => { let by = (w.0 >> 16) as i16 as i32 * px(100) / 120; roll_to(h, &r, |c, _, _| Some(c.to - by)); }
         // One step for each picture the screen shows, until the notes are where the wheel sent them.
         WM_GLIDE => {
             let mut m = MSG::default(); while PeekMessageW(&mut m, Some(h), WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE).as_bool() { DispatchMessageW(&m); }
@@ -130,8 +143,8 @@ unsafe extern "system" fn card_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         WM_CLOSE => { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.done = Some(usize::MAX) }); }
         WM_PAINT => draw(h, |a, cv, r| { let Some(c) = a.cards.iter().find(|c| c.hwnd == h) else { return }; let k = a.look; let d = cv.dc;
             if let Some(at) = c.roll {
-                let (v, max) = notes_view(a, d, &c.say, &r); let at = at.min(max); let keep = SaveDC(d); IntersectClipRect(d, v.left, v.top, v.right, v.bottom); notes(a, d, &c.say, v.left, v.right - v.left, Some(v.top - at)); let _ = RestoreDC(d, keep);
-                if max > 0 { let all = v.bottom - v.top; let t = (all * all / (all + max)).max(px(30)); let y = v.top + (all - t) * at / max; cv.round(&RECT { left: r.right - px(18), top: y, right: r.right - px(14), bottom: y + t }, px(2), k.soft); }
+                let (v, max) = notes_view(a, d, c, &r); let at = at.min(max); let keep = SaveDC(d); IntersectClipRect(d, v.left, v.top, v.right, v.bottom); notes(a, d, c, &v, at); let _ = RestoreDC(d, keep);
+                if max > 0 { let (t, free) = notes_bar(&v, max); let held = c.grip.is_some(); let y = v.top + free * if held { c.to.min(max) } else { at } / max; cv.round(&RECT { left: r.right - px(19), top: y, right: r.right - px(13), bottom: y + t }, px(3), if held { k.ink } else { k.soft }); }
                 if v.top >= px(170) { if let Ok(i) = LoadImageW(GetModuleHandleW(None).ok().map(Into::into), PCWSTR(1 as _), IMAGE_ICON, px(64), px(64), LR_DEFAULTCOLOR) { let i = HICON(i.0); let _ = DrawIconEx(d, r.right / 2 - px(32), px(28), i, px(64), px(64), 0, None, DI_NORMAL); let _ = DestroyIcon(i); } }
                 text(d, RECT { left: px(20), top: v.top - px(74), right: r.right - px(20), bottom: v.top - px(20) }, &c.title, k.ink, a.big, DT_CENTER);
             } else { text(d, RECT { left: px(22), top: px(18), right: r.right - px(22), bottom: px(48) }, &c.title, k.ink, a.head, DT_LEFT); } let foot = px(68) * c.boxes.len() as i32 + px(66); if !c.say.is_empty() && c.roll.is_none() { lines(d, RECT { left: px(22), top: px(54), right: r.right - px(22), bottom: r.bottom - foot }, &c.say, Some(k.soft), a.font); }

@@ -137,7 +137,7 @@ pub fn site_icon(a: &App, cv: &Canvas, host: &str, x: i32, y: i32) {
     text(cv.dc, q, &host.trim_start_matches("www.").chars().next().unwrap_or('•').to_uppercase().to_string(), a.look.soft, a.small, DT_CENTER);
 }
 /// As many rows as fit between the field and the end of the browser; the rest scrolls.
-pub fn show_list(at: POINT, w: i32) { unsafe { let (l, n, h) = app(|a| { a.roll = 0; (a.list, rows(a).len() as i32, a.hwnd) }); let mut c = RECT::default(); let _ = GetClientRect(h, &mut c); let mut end = POINT { x: 0, y: c.bottom }; let _ = ClientToScreen(h, &mut end);
+pub fn show_list(at: POINT, w: i32) { LISTED.fetch_add(1, Ordering::Relaxed); unsafe { let (l, n, h) = app(|a| { a.roll = 0; (a.list, rows(a).len() as i32, a.hwnd) }); let mut c = RECT::default(); let _ = GetClientRect(h, &mut c); let mut end = POINT { x: 0, y: c.bottom }; let _ = ClientToScreen(h, &mut end);
     let n = n.min(((end.y - at.y - px(24)) / px(36)).clamp(4, 12)); let _ = SetWindowPos(l, Some(HWND_TOP), at.x, at.y, w, px(36) * n + px(12), SWP_NOACTIVATE | SWP_SHOWWINDOW); let _ = InvalidateRect(Some(l), None, false); } }
 /// How many rows are in view, and how far the list can roll.
 fn span(a: &App) -> (i32, i32) { let mut r = RECT::default(); unsafe { let _ = GetClientRect(a.list, &mut r); } let fit = (r.bottom - px(12)) / px(36); (fit, (rows(a).len() as i32 - fit).max(0)) }
@@ -153,7 +153,9 @@ pub unsafe extern "system" fn list_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -
         WM_LBUTTONDOWN => { let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); if app(|a| span(a).1 > 0) && l.0 as i16 as i32 >= r.right - px(16) { SetCapture(h); return list_proc(h, WM_MOUSEMOVE, w, l); } }
         WM_MOUSEMOVE if GetCapture() == h => { let y = (l.0 >> 16) as i16 as i32; let to = app(|a| { let ((fit, max), (_, t)) = (span(a), thumb(a)); let room = (px(36) * fit - t).max(1); ((y - px(6) - t / 2) * max + room / 2) / room }); roll(h, to); }
         WM_LBUTTONUP if GetCapture() == h => { let _ = ReleaseCapture(); }
-        WM_MOUSEMOVE => { let i = row(l); if i.is_some() && app(|a| std::mem::replace(&mut a.pick, i) != i) { let _ = InvalidateRect(Some(h), None, false); } }
+        // A second after the mouse has left, the suggestions go, unless it came back or typing or the arrow keys changed them.
+        WM_MOUSELEAVE => if app(|a| !a.hints.is_empty()) { let was = (LISTED.load(Ordering::Relaxed), app(|a| a.pick)); later_in(1000, move || { let (mut p, mut r) = (POINT::default(), RECT::default()); let _ = GetCursorPos(&mut p); let _ = GetWindowRect(h, &mut r); if was == (LISTED.load(Ordering::Relaxed), app(|a| a.pick)) && !inside(&r, p.x, p.y) { hide_list(); } }); },
+        WM_MOUSEMOVE => { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); let i = row(l); if i.is_some() && app(|a| std::mem::replace(&mut a.pick, i) != i) { let _ = InvalidateRect(Some(h), None, false); } }
         WM_LBUTTONUP => if let Some(i) = row(l) { if app(|a| a.offer.is_some()) { take_offer(i); } else if let Some(u) = app(|a| a.hints.get(i).map(|p| p.0.clone())) { go(&u); } },
         WM_PAINT => draw(h, |a, cv, r| { let (fit, max) = span(a); if max > 0 { let (y, t) = thumb(a); cv.round(&RECT { left: r.right - px(9), top: y, right: r.right - px(5), bottom: y + t }, px(2), a.look.soft); }
             for (n, (i, x)) in (0..).zip(rows(a).into_iter().enumerate().skip(a.roll as usize).take(fit as usize)) {

@@ -164,6 +164,8 @@ fn field(a: &App, w: i32) -> RECT {
     let half = px(320).min(w / 2 - px(24)).max(px(80)); let y = (px(TABS + BAR) + (a.high - px(TABS + BAR)) * 42 / 100).max(px(TABS + BAR + 70)); RECT { left: w / 2 - half, top: y - px(27), right: w / 2 + half, bottom: y + px(27) }
 }
 /// Whether the downloads button shows: once something was downloaded in this session.
+/// Counts how often the list under the address box was filled.
+pub static LISTED: AtomicI32 = AtomicI32::new(0);
 static DOWN: AtomicBool = AtomicBool::new(false);
 fn edge(w: i32) -> i32 { (w - px(if DOWN.load(Ordering::Relaxed) { 92 } else { 52 })).max(px(140)) }
 /// The news of an update, on the start page under the tabs. In a low window it moves up, clear of the greeting.
@@ -691,7 +693,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         WM_MBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { if !app(|a| a.tabs[i].pin) { close(i); } } return LRESULT(0); }
         WM_RBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { tab_menu(i); } return LRESULT(0); }
         WM_MOUSEWHEEL => { let (n, at) = app(|a| (a.tabs.len(), a.at)); let up = (w.0 >> 16) as i16 > 0; if up && at > 0 { select(at - 1) } else if !up && at + 1 < n { select(at + 1) } return LRESULT(0); }
-        WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { let e = app(|a| a.edit); if GetWindowTextLengthW(e) < 2 { let _ = InvalidateRect(Some(e), None, true); } if app(|a| a.finding) { let s = typed(e); let id = app(|a| { a.term = s.clone(); a.current().id }); engine::find(id, &s); return LRESULT(0); } if app(|a| a.typing && a.pick.is_none()) { if GetWindowTextLengthW(app(|a| a.edit)) == 0 { hide_list(); } else { suggest(); } let id = app(|a| a.current().id); engine::wake(id); } // the engine is up by the time the address is typed
+        WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { let e = app(|a| a.edit); if GetWindowTextLengthW(e) < 2 { let _ = InvalidateRect(Some(e), None, true); } if app(|a| a.finding) { let s = typed(e); let id = app(|a| { a.term = s.clone(); a.current().id }); engine::find(id, &s); return LRESULT(0); } let now = typed(e); if app(|a| a.typing && !a.pick.and_then(|i| a.hints.get(i)).is_some_and(|h| h.0 == now)) { if GetWindowTextLengthW(app(|a| a.edit)) == 0 { hide_list(); } else { suggest(); } let id = app(|a| a.current().id); engine::wake(id); } // the engine is up by the time the address is typed
             return LRESULT(0); }
         WM_CTLCOLOREDIT => { let (k, b) = app(|a| (a.look, a.box_brush)); let d = HDC(w.0 as _); SetTextColor(d, k.ink); SetBkColor(d, k.front); return LRESULT(b.0 as isize); }
         WM_TIMER if w.0 == 2 => { let now = Instant::now(); let due = app(|a| { let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut a.soon).into_iter().partition(|s| s.0 <= now); a.soon = rest; due }); next_timer(); for f in due { (f.1)(); } return LRESULT(0); }

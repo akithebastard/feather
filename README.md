@@ -41,7 +41,7 @@ Most browsers bring a whole web engine with them. Feather uses the one that is a
 
 ### Your colours
 
-<img src="docs/themes.gif" width="760" alt="Changing themes in the first start">
+<img src="docs/themes.webp" width="760" alt="Changing themes in the first start">
 
 ### Downloads that do not give up
 

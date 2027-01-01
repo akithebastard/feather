@@ -6,10 +6,12 @@ pub struct Bubble { hwnd: HWND, /** The window in front when it was opened; anot
 const WIDE: i32 = 444; const TOP: i32 = 7; const ROW: i32 = 66; const END: i32 = 46;
 
 fn size(n: i64) -> String { let (mut x, mut u) = (n.max(0) as f64, 0); while x >= 1000.0 && u < 4 { x /= 1024.0; u += 1; } format!("{x:.*} {}", (u > 1 && x < 100.0) as usize, ["B", "KB", "MB", "GB", "TB"][u]) }
+/// How long the rest takes. Below a kilobyte a second it stands still, and no time would be true.
+fn left(rest: i64, speed: f64) -> Option<String> { if rest <= 0 || speed < 1024.0 { return None; } let t = (rest as f64 / speed).ceil() as i64; Some(if t >= 5400 { format!("{} h", (t + 1800) / 3600) } else if t > 90 { format!("{} min", (t + 30) / 60) } else { format!("{t} s") }) }
 fn status(d: &Down) -> String {
     let got = if d.all > 0 { format!("{} of {}", size(d.size), size(d.all)) } else { size(d.size) };
     match d.state {
-        0 => { let mut s = got; if d.speed > 0.0 { s += &format!("  ·  {}/s", size(d.speed as i64)); if d.all > d.size { let t = ((d.all - d.size) as f64 / d.speed).ceil() as i64; s += &if t >= 5400 { format!("  ·  {} h left", (t + 1800) / 3600) } else if t > 90 { format!("  ·  {} min left", (t + 30) / 60) } else { format!("  ·  {t} s left") }; } } s }
+        0 => { let mut s = got; if d.speed > 0.0 { s += &format!("  ·  {}/s", size(d.speed as i64)); if let Some(t) = left(d.all - d.size, d.speed) { s += &format!("  ·  {t} left"); } } s }
         1 if std::path::Path::new(&d.path).exists() => format!("Done {}", clock(d.end)), 1 => "Moved or deleted".into(), 3 => "Cancelled".into(), 4 => format!("Paused  ·  {got}"), 5 => "Cut off  ·  goes on by itself".into(), _ => "Did not finish".into() }
 }
 pub fn now() -> u64 { let t = unsafe { GetSystemTimeAsFileTime() }; (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64 }
@@ -80,5 +82,6 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     } LRESULT(0)
 }
 #[cfg(test)]
-mod tests { #[test] fn sizes() { assert_eq!([0, 999, 2048, 356_515_840, 1_288_490_189].map(super::size), ["0 B", "999 B", "2 KB", "340 MB", "1.2 GB"]); }
+mod tests { #[test] fn time_left() { assert_eq!([(1 << 27, 1e-9), (0, 5e6), (1 << 20, 1e6), (1 << 27, 5e5), (1 << 33, 1e6)].map(|x| super::left(x.0, x.1)), [None, None, Some("2 s".into()), Some("4 min".into()), Some("2 h".into())]); }
+    #[test] fn sizes() { assert_eq!([0, 999, 2048, 356_515_840, 1_288_490_189].map(super::size), ["0 B", "999 B", "2 KB", "340 MB", "1.2 GB"]); }
     #[test] fn times() { let t = super::now(); assert!(super::clock(t).contains(':') && !super::clock(t).contains(',')); assert!(super::clock(t - 2 * 864_000_000_000).contains(", ")); assert_eq!(super::clock(0), ""); } }

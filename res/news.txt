@@ -1,3 +1,5 @@
+1.0.10
+	A download that stands still no longer shows a nonsense time left.
 1.0.9
 	Drag a tab out and it becomes its own window, also on another screen. Videos keep playing.
 	Drag that tab onto another window's tabs to put it back.

@@ -772,7 +772,7 @@ fn main() -> Result<()> { unsafe {
     if any && !url.is_empty() { new_tab(&store::to_url(&url), None, true, None); } else { select(app(|a| a.at)); if app(|a| a.home()) { focus_address(); } }
     if setup && !url.is_empty() { new_tab(WELCOME, None, true, None); }
     SetTimer(Some(h), 1, 2000, None); photo::tidy(false);
-    if !private { if let Some(n) = addons::news().filter(|_| !setup) { later_in(500, move || { panel::card(concat!("Feather ", env!("CARGO_PKG_VERSION"), " is here!"), &n, &[], &["Got it"], false); }); } }
+    if !private { if let Some(n) = addons::news().filter(|_| !setup) { later_in(500, move || { panel::news(concat!("Feather ", env!("CARGO_PKG_VERSION"), " is here!"), n); }); } }
     if !private { if let Ok(me) = std::env::current_exe() { let _ = std::fs::remove_file(me.with_extension("old")); } if setup { get_addons(); } else if addons::update_daily() { look_for_update(false); } }
     panel::pump(|| false);
     if !private {

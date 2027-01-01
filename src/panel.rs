@@ -3,7 +3,7 @@ use crate::*;
 use windows::Win32::Graphics::Gdi::*;
 
 pub struct Menu { hwnd: HWND, items: Vec<(usize, String)>, pick: Option<usize>, done: Option<usize>, front: HWND }
-pub struct Card { hwnd: HWND, title: String, say: String, boxes: Vec<(String, HWND)>, buttons: Vec<String>, at: usize, ring: bool, hot: Option<usize>, done: Option<usize>, side: bool }
+pub struct Card { hwnd: HWND, title: String, say: String, boxes: Vec<(String, HWND)>, buttons: Vec<String>, at: usize, ring: bool, hot: Option<usize>, done: Option<usize>, side: bool, /** The big box with the patch notes, and how far it is rolled. */ roll: Option<i32> }
 
 /// Handles messages until `done`; false when the program is ending.
 pub fn pump(done: impl Fn() -> bool) -> bool { unsafe {
@@ -71,21 +71,33 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
 // ---- questions ----
 const WIDE: i32 = 400;
 /// Asks something. `boxes` are fields to fill in: name, text, hidden. The first button is the main one. None = closed with Escape.
-pub fn card(title: &str, say: &str, boxes: &[(&str, &str, bool)], buttons: &[&str], side: bool) -> Option<(usize, Vec<String>)> { unsafe {
+pub fn card(title: &str, say: &str, boxes: &[(&str, &str, bool)], buttons: &[&str], side: bool) -> Option<(usize, Vec<String>)> { open(title, say, boxes, buttons, side, None) }
+/// The patch notes, in a box as high as the window. Lines with a tab in front belong to the version above them.
+pub fn news(title: &str, notes: &str) { open(title, notes, &[], &["Got it"], false, Some(0)); }
+/// Draws the patch notes from `y` on, or only measures them. Returns their height.
+fn notes(a: &App, d: HDC, s: &str, x: i32, w: i32, y: Option<i32>) -> i32 {
+    let mut t = 0; for l in s.lines() { let (point, l) = (l.starts_with('\t'), l.trim_start()); let (f, left, c) = if point { (a.mid, px(20), a.look.soft) } else { t += if t > 0 { px(20) } else { 0 }; (a.head, 0, a.look.ink) };
+        let r = RECT { left: x + left, top: y.unwrap_or(0) + t, right: x + w, bottom: 1 << 20 }; let h = lines(d, RECT { bottom: 0, ..r }, l, None, f); if y.is_some() { if point { lines(d, RECT { left: x + px(2), ..r }, "\u{2022}", Some(a.look.mark), f); } lines(d, RECT { bottom: r.top + h, ..r }, l, Some(c), f); } t += h + px(8); } t
+}
+/// Where the notes are in the big box, and how far they can roll.
+fn notes_view(a: &App, d: HDC, s: &str, r: &RECT) -> (RECT, i32) { let v = RECT { left: px(40), top: px(176).min(r.bottom / 3), right: r.right - px(40), bottom: r.bottom - px(84) }; (v, (notes(a, d, s, v.left, v.right - v.left, None) - (v.bottom - v.top)).max(0)) }
+fn open(title: &str, say: &str, boxes: &[(&str, &str, bool)], buttons: &[&str], side: bool, roll: Option<i32>) -> Option<(usize, Vec<String>)> { unsafe {
     let (owner, f) = app(|a| (a.hwnd, a.font)); let d = GetDC(None); let tall = if say.is_empty() { 0 } else { lines(d, RECT { right: px(WIDE - 44), ..Default::default() }, say, None, f).min(px(380)) + px(8) }; ReleaseDC(None, d);
     let h = make(w!("FeatherCard"), &format!("{title}\n{say}\n{}", buttons.join(" | ")), px(WIDE), px(20 + 28 + 14 + 36 + 20) + tall + px(68) * boxes.len() as i32 + if boxes.is_empty() { 0 } else { px(10) })?; soften(h); let me: Option<HINSTANCE> = GetModuleHandleW(None).ok().map(Into::into);
     let edits = boxes.iter().enumerate().filter_map(|(i, (name, v, secret))| { let e = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), &HSTRING::from(*v), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | if *secret { ES_PASSWORD as u32 } else { 0 }), px(36), px(90) + tall + px(68) * i as i32, px(WIDE - 72), px(22), Some(h), None, me, None).ok()?;
         SendMessageW(e, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1))); if *secret { SendMessageW(e, EM_SETPASSWORDCHAR, Some(WPARAM(0x2022)), None); } Some((name.to_string(), e)) }).collect::<Vec<_>>();
-    let first = edits.first().map(|e| e.1); let n = edits.len(); app(|a| a.cards.push(Card { hwnd: h, title: title.into(), say: say.into(), boxes: edits, buttons: buttons.iter().map(|b| b.to_string()).collect(), at: if side { n } else { 0 }, ring: false, hot: None, done: None, side }));
+    let first = edits.first().map(|e| e.1); let n = edits.len(); app(|a| a.cards.push(Card { hwnd: h, title: title.into(), say: say.into(), boxes: edits, buttons: buttons.iter().map(|b| b.to_string()).collect(), at: if side { n } else { 0 }, ring: false, hot: None, done: None, side, roll }));
     place_cards(); let _ = ShowWindow(h, SW_SHOWNOACTIVATE); if !side && GetForegroundWindow() == owner { let _ = SetForegroundWindow(h); if let Some(e) = first { let _ = SetFocus(Some(e)); SendMessageW(e, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))); } else { let _ = SetFocus(Some(h)); } }
     let alive = pump(|| app(|a| a.cards.iter().all(|c| c.hwnd != h || c.done.is_some()))); let c = app(|a| a.cards.iter().position(|c| c.hwnd == h).map(|i| a.cards.remove(i)))?; let said = c.boxes.iter().map(|b| typed(b.1)).collect(); let _ = DestroyWindow(h);
     c.done.filter(|d| alive && *d < c.buttons.len()).map(|d| (d, said))
 } }
 pub fn place_cards() { unsafe {
-    let (o, all) = app(|a| (a.hwnd, a.cards.iter().map(|c| (c.hwnd, c.side)).collect::<Vec<_>>())); if all.is_empty() { return; } let mut r = RECT::default(); let _ = GetClientRect(o, &mut r); let mut p = POINT::default(); let _ = ClientToScreen(o, &mut p);
-    for (h, side) in all { let x = if side { r.right - px(WIDE + 14) } else { (r.right - px(WIDE)) / 2 }.max(0); let _ = SetWindowPos(h, None, p.x + x, p.y + px(TABS + BAR + 10), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+    let (o, all) = app(|a| (a.hwnd, a.cards.iter().map(|c| (c.hwnd, c.side, c.roll.is_some())).collect::<Vec<_>>())); if all.is_empty() { return; } let mut r = RECT::default(); let _ = GetClientRect(o, &mut r); let mut p = POINT::default(); let _ = ClientToScreen(o, &mut p);
+    for (h, side, big) in all {
+        if big { let (w, tall) = (px(568).min(r.right - px(24)), (r.bottom - px(54)).clamp(px(240), px(860))); let _ = SetWindowPos(h, None, p.x + (r.right - w) / 2, p.y + ((r.bottom - tall) / 2).max(px(6)), w, tall, SWP_NOZORDER | SWP_NOACTIVATE); let _ = InvalidateRect(Some(h), None, false); continue; }
+        let x = if side { r.right - px(WIDE + 14) } else { (r.right - px(WIDE)) / 2 }.max(0); let _ = SetWindowPos(h, None, p.x + x, p.y + px(TABS + BAR + 10), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
 } }
-fn card_button(a: &App, c: &Card, i: usize, r: &RECT) -> RECT { let mut x = r.right - px(22); for k in (i..c.buttons.len()).rev() { let w = width(&c.buttons[k], a.font) + px(32); if k == i { return RECT { left: x - w, top: r.bottom - px(56), right: x, bottom: r.bottom - px(20) }; } x -= w + px(8); } RECT::default() }
+fn card_button(a: &App, c: &Card, i: usize, r: &RECT) -> RECT { if c.roll.is_some() { return RECT { left: r.right / 2 - px(80), top: r.bottom - px(62), right: r.right / 2 + px(80), bottom: r.bottom - px(24) }; } let mut x = r.right - px(22); for k in (i..c.buttons.len()).rev() { let w = width(&c.buttons[k], a.font) + px(32); if k == i { return RECT { left: x - w, top: r.bottom - px(56), right: x, bottom: r.bottom - px(20) }; } x -= w + px(8); } RECT::default() }
 fn card_key(from: HWND, key: u32) -> bool { unsafe {
     let h = GetAncestor(from, GA_ROOT); let back = GetKeyState(VK_SHIFT.0 as i32) < 0;
     let Some(next) = app(|a| { let c = a.cards.iter_mut().find(|c| c.hwnd == h)?; let n = c.boxes.len(); if let Some(i) = c.boxes.iter().position(|b| b.1 == from) { c.at = i; }
@@ -100,10 +112,16 @@ unsafe extern "system" fn card_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSELEAVE => { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.hot = None }); let _ = InvalidateRect(Some(h), None, false); }
         WM_LBUTTONUP => if let Some(i) = hit(l) { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.done = Some(i) }); },
         WM_ERASEBKGND => return LRESULT(1),
+        WM_MOUSEWHEEL => { let d = GetDC(None); let by = (w.0 >> 16) as i16 as i32 * px(60) / 120; app(|a| if let Some((i, at)) = a.cards.iter().enumerate().find(|c| c.1.hwnd == h).and_then(|(i, c)| c.roll.map(|n| (i, (n - by).clamp(0, notes_view(a, d, &c.say, &r).1)))) { a.cards[i].roll = Some(at); }); ReleaseDC(None, d); let _ = InvalidateRect(Some(h), None, false); }
         WM_CTLCOLOREDIT => { let k = app(|a| a.look); let d = HDC(w.0 as _); SetTextColor(d, k.ink); SetBkColor(d, k.back); SetDCBrushColor(d, k.back); return LRESULT(GetStockObject(DC_BRUSH).0 as isize); }
         WM_CLOSE => { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.done = Some(usize::MAX) }); }
         WM_PAINT => draw(h, |a, cv, r| { let Some(c) = a.cards.iter().find(|c| c.hwnd == h) else { return }; let k = a.look; let d = cv.dc;
-            text(d, RECT { left: px(22), top: px(18), right: r.right - px(22), bottom: px(48) }, &c.title, k.ink, a.head, DT_LEFT); let foot = px(68) * c.boxes.len() as i32 + px(66); if !c.say.is_empty() { lines(d, RECT { left: px(22), top: px(54), right: r.right - px(22), bottom: r.bottom - foot }, &c.say, Some(k.soft), a.font); }
+            if let Some(at) = c.roll {
+                let (v, max) = notes_view(a, d, &c.say, &r); let at = at.min(max); let keep = SaveDC(d); IntersectClipRect(d, v.left, v.top, v.right, v.bottom); notes(a, d, &c.say, v.left, v.right - v.left, Some(v.top - at)); let _ = RestoreDC(d, keep);
+                if max > 0 { let all = v.bottom - v.top; let t = (all * all / (all + max)).max(px(30)); let y = v.top + (all - t) * at / max; cv.round(&RECT { left: r.right - px(18), top: y, right: r.right - px(14), bottom: y + t }, px(2), k.soft); }
+                if v.top >= px(170) { if let Ok(i) = LoadImageW(GetModuleHandleW(None).ok().map(Into::into), PCWSTR(1 as _), IMAGE_ICON, px(64), px(64), LR_DEFAULTCOLOR) { let i = HICON(i.0); let _ = DrawIconEx(d, r.right / 2 - px(32), px(28), i, px(64), px(64), 0, None, DI_NORMAL); let _ = DestroyIcon(i); } }
+                text(d, RECT { left: px(20), top: v.top - px(74), right: r.right - px(20), bottom: v.top - px(20) }, &c.title, k.ink, a.big, DT_CENTER);
+            } else { text(d, RECT { left: px(22), top: px(18), right: r.right - px(22), bottom: px(48) }, &c.title, k.ink, a.head, DT_LEFT); } let foot = px(68) * c.boxes.len() as i32 + px(66); if !c.say.is_empty() && c.roll.is_none() { lines(d, RECT { left: px(22), top: px(54), right: r.right - px(22), bottom: r.bottom - foot }, &c.say, Some(k.soft), a.font); }
             for (i, (name, _)) in c.boxes.iter().enumerate() { let y = r.bottom - foot + px(68) * i as i32 - px(4); text(d, RECT { left: px(24), top: y, right: r.right, bottom: y + px(20) }, name, k.soft, a.font, DT_LEFT); cv.round(&RECT { left: px(22), top: y + px(24), right: r.right - px(22), bottom: y + px(62) }, px(12), k.hot); cv.round(&RECT { left: px(23), top: y + px(25), right: r.right - px(23), bottom: y + px(61) }, px(11), k.back); }
             for (i, s) in c.buttons.iter().enumerate() { let q = card_button(a, c, i, &r); if c.ring && c.at == c.boxes.len() + i { cv.round(&grow(&q, px(3)), px(21), k.ink); cv.round(&grow(&q, px(1)), px(19), k.front); } let main = i == 0; cv.round(&q, px(18), if main { k.mark } else if c.hot == Some(i) { k.field } else { k.hot }); text(d, q, s, if main { on(k.mark) } else { k.ink }, a.font, DT_CENTER); } }),
         _ => return DefWindowProcW(h, m, w, l),

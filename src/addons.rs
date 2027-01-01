@@ -68,13 +68,12 @@ pub fn look(done: impl FnOnce(i32) + Send + 'static) { std::thread::spawn(move |
 const OWN: &str = "akithebastard/feather";
 fn numbers(v: &str) -> Vec<u32> { v.trim().trim_start_matches('v').split('.').map(|n| n.parse().unwrap_or(0)).collect() }
 fn newer(v: &str) -> bool { numbers(v) > numbers(env!("CARGO_PKG_VERSION")) }
-/// What changed, one "version<tab>text" line each, newest first. Every release needs its own.
+/// What changed: each version, newest first, and under it its changes with a tab in front. Every release needs its own.
 const NEWS: &str = include_str!("../res/news.txt");
-fn since(seen: &str) -> String { NEWS.lines().filter_map(|l| l.split_once('\t')).filter(|l| numbers(l.0) > numbers(seen)).take(8).map(|l| format!("\u{2022}  {}", l.1)).collect::<Vec<_>>().join("\n") }
-/// The news since the version that ran here last, once. 1.0.2 and older did not note theirs.
-pub fn news() -> Option<String> {
-    let f = home().join("seen.txt"); let seen = fs::read_to_string(&f).unwrap_or_else(|_| "1.0.2".into()); let own = env!("CARGO_PKG_VERSION");
-    if numbers(&seen) >= numbers(own) { return None; } fs::write(f, own).ok()?; Some(since(&seen)).filter(|n| !n.is_empty())
+/// The patch notes, once after an update. 1.0.2 and older did not note which version ran here last.
+pub fn news() -> Option<&'static str> {
+    let f = home().join("seen.txt"); let seen = fs::read_to_string(&f).unwrap_or_default(); let own = env!("CARGO_PKG_VERSION");
+    if numbers(&seen) >= numbers(own) { return None; } fs::write(f, own).ok().map(|_| NEWS)
 }
 fn laid() -> PathBuf { home().join("update") }
 /// The version that lies ready to be installed.
@@ -117,6 +116,6 @@ pub fn listed() -> Vec<(String, String, Option<String>)> {
 #[cfg(test)]
 mod tests { use super::*;
     #[test] fn versions() { assert!(newer("v99.0") && newer("1.10000.0") && !newer(env!("CARGO_PKG_VERSION")) && !newer("0.1.9") && !newer("")); }
-    #[test] fn every_version_has_news() { assert_eq!(NEWS.split('\t').next(), Some(env!("CARGO_PKG_VERSION"))); assert_eq!(since("1.0.1").lines().count(), since("1.0.0").lines().count() - 1); assert_eq!(since(env!("CARGO_PKG_VERSION")), ""); }
+    #[test] fn every_version_has_news() { let mut l = NEWS.lines(); assert_eq!(l.next(), Some(env!("CARGO_PKG_VERSION"))); assert!(l.next().is_some_and(|l| l.starts_with('\t'))); }
     #[test] fn release() { let j = r#"{"tag_name":"v1.2","assets":[{"name":"a.zip","digest":"sha256:aa","browser_download_url":"https://x/a.zip"},{"name":"E.zip","digest": "sha256:bb","browser_download_url": "https://x/E.zip"}]}"#; assert_eq!(asset(j, "/E.zip"), Some(("https://x/E.zip".into(), "bb".into()))); assert_eq!(asset(j, "/F.zip"), None); assert_eq!(value(j, "tag_name").unwrap(), "v1.2"); assert_eq!(sha256(b"abc")[..8], *"ba7816bf"); }
 }

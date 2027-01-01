@@ -1,3 +1,11 @@
-1.0.3	After an update, this box tells you what is new.
-1.0.2	The list under the address box goes away one second after your mouse leaves it, and no longer gets stuck.
-1.0.1	A bar on the home page tells you when a new version is ready. One click installs it.
+1.0.4
+	The patch notes have a proper big box now, with everything that changed in earlier versions too.
+1.0.3
+	After an update, Feather tells you what is new.
+1.0.2
+	The list under the address box goes away one second after your mouse leaves it, and no longer gets stuck.
+	That list keeps following what you type, also after the mouse has touched it.
+1.0.1
+	A bar on the home page tells you when a new version is ready. One click installs it and your tabs come back.
+1.0.0
+	The first release of Feather, the lightweight browser.

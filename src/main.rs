@@ -44,19 +44,45 @@ impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) 
 /// Work that must not run inside an engine callback.
 pub enum Later { Close(u64), Crashed(u64), Lost, Set(u64, String), Do(Box<dyn FnOnce()>) }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Hit { None, Tab(usize), Shut(usize), Sound(usize), New, Back, Forward, Reload, Star, Menu, Down, Retry, Fresh, Min, Max, Exit, Address }
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+enum Hit { #[default] None, Tab(usize), Shut(usize), Sound(usize), New, Back, Forward, Reload, Star, Menu, Down, Retry, Fresh, Min, Max, Exit, Address }
 
 pub struct App {
+    /// The windows that are not at work right now; see `Win`.
+    others: Vec<Win>, dpi: i32, /** Counts the windows, for their order. */ nth: u32, /** Came from a tab that was dragged out. */ torn: bool, pub cover: Option<photo::Cover>, /** Tabs of the first window, closed while others stay open: they come back with it. */ kept: Vec<(String, String, bool)>,
     pub hwnd: HWND, edit: HWND, list: HWND, pub tabs: Vec<Tab>, at: usize, next: u64, closed: Vec<(String, String)>,
     pub env: Option<ICoreWebView2Environment>, pub starting: bool, pub extended: bool, pub adding: u32, pub held: Vec<(View, String)>, pub bubble: Option<bubble::Bubble>, getting: bool, more: bool, pub zoom: HashMap<String, f64>, pub trouble: Option<String>, pub dirty: bool, pub hidden: bool, pub typing: bool,
-    hot: Hit, drag: Option<usize>, scroll: i32, later: Vec<Later>, full: Option<(WINDOWPLACEMENT, WINDOW_STYLE)>, starred: bool,
+    hot: Hit, drag: Option<usize>, scroll: i32, later: Vec<(HWND, Later)>, full: Option<(WINDOWPLACEMENT, WINDOW_STYLE)>, starred: bool,
     font: HFONT, icons: HFONT, small: HFONT, small_icons: HFONT, /** Name and details in the list of downloads. */ row: HFONT, note: HFONT, box_brush: HBRUSH, pub look: Look, hints: Vec<(String, String)>, roll: i32, pick: Option<usize>, past: Vec<(store::Page, u32)>, trimmed: bool,
     pub private: bool, pub prefs: settings::Prefs, pub key: String, pub sent: Option<(String, Instant)>, high: i32, big: HFONT, mid: HFONT, glass: HFONT, head: HFONT,
     pub menu: Option<panel::Menu>, pub cards: Vec<panel::Card>, pub offer: Option<panel::Offer>, pub tip: String, pub tipper: HWND, pub said: Option<Instant>, pub sites: HashMap<String, Option<icon::Icon>>, pub downs: Vec<Down>, skip: bool,
-    finding: bool, term: String, pub found: (i32, i32), proven: Option<Instant>, wish: Option<Box<dyn FnOnce()>>, clip: Option<(Instant, u32)>, soon: Vec<(Instant, Box<dyn FnOnce()>)>, paper: Option<(i32, i32, Vec<u8>)>, sizing: bool, veil: Option<Veil>, shut: bool, again: Option<Again>, fresh: Option<String>,
+    finding: bool, term: String, pub found: (i32, i32), proven: Option<Instant>, wish: Option<Box<dyn FnOnce()>>, clip: Option<(Instant, u32)>, soon: Vec<(Instant, HWND, Box<dyn FnOnce()>)>, paper: Option<(i32, i32, Vec<u8>)>, sizing: bool, veil: Option<Veil>, shut: bool, again: Option<Again>, fresh: Option<String>,
 }
-impl App { pub fn current(&self) -> &Tab { &self.tabs[self.at] } /** The start page is showing. */ pub fn home(&self) -> bool { self.current().home() } fn broken(&self) -> bool { self.current().broken.is_some() } }
+impl App { pub fn current(&self) -> &Tab { &self.tabs[self.at] } /** The start page is showing. */ pub fn home(&self) -> bool { self.current().home() } fn broken(&self) -> bool { self.current().broken.is_some() }
+    /// The tabs of every window.
+    pub fn all(&self) -> impl Iterator<Item = &Tab> { self.tabs.iter().chain(self.others.iter().flat_map(|w| &w.tabs)) }
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Tab> { self.tabs.iter_mut().chain(self.others.iter_mut().flat_map(|w| &mut w.tabs)) } }
+
+/// What each window has for itself. The one at work has it in `App`, so the rest of the code knows only one window.
+macro_rules! each_window { ($($f:ident: $t:ty),* $(,)?) => {
+    #[derive(Default)] struct Win { $($f: $t),* }
+    fn swap(a: &mut App, w: &mut Win) { $(std::mem::swap(&mut a.$f, &mut w.$f);)* DPI.store(a.dpi, Ordering::Relaxed); }
+} }
+each_window! { hwnd: HWND, edit: HWND, list: HWND, tabs: Vec<Tab>, at: usize, dpi: i32, nth: u32, torn: bool, cover: Option<photo::Cover>, bubble: Option<bubble::Bubble>, hidden: bool, typing: bool, hot: Hit, drag: Option<usize>, scroll: i32, full: Option<(WINDOWPLACEMENT, WINDOW_STYLE)>, starred: bool,
+    font: HFONT, icons: HFONT, small: HFONT, small_icons: HFONT, row: HFONT, note: HFONT, big: HFONT, mid: HFONT, glass: HFONT, head: HFONT, hints: Vec<(String, String)>, roll: i32, pick: Option<usize>, past: Vec<(store::Page, u32)>, trimmed: bool, high: i32,
+    menu: Option<panel::Menu>, cards: Vec<panel::Card>, offer: Option<panel::Offer>, tip: String, tipper: HWND, said: Option<Instant>, sites: HashMap<String, Option<icon::Icon>>, skip: bool, finding: bool, term: String, found: (i32, i32), paper: Option<(i32, i32, Vec<u8>)>, sizing: bool, veil: Option<Veil>, shut: bool }
+fn activate(h: HWND) -> bool { app(|a| { if a.hwnd == h { return true; } let Some(i) = a.others.iter().position(|w| w.hwnd == h) else { return false }; let mut w = a.others.swap_remove(i); swap(a, &mut w); a.others.push(w); true }) }
+/// While this lives, its window is the one at work; then the one before it is again.
+pub struct At(HWND);
+impl Drop for At { fn drop(&mut self) { activate(self.0); } }
+/// Goes to the window `h` is or belongs to. None: it is not one of ours, or not ready yet.
+pub fn enter(h: HWND) -> Option<At> {
+    let was = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| a.hwnd)))?; if was == h { return Some(At(was)); }
+    activate(unsafe { GetAncestor(h, GA_ROOTOWNER) }).then_some(At(was))
+}
+/// Goes to the window that has this tab.
+pub fn of_tab(id: u64) -> Option<At> { enter(app(|a| if a.tabs.iter().any(|t| t.id == id) { Some(a.hwnd) } else { a.others.iter().find(|w| w.tabs.iter().any(|t| t.id == id)).map(|w| w.hwnd) })?) }
+fn each(f: impl Fn()) { for h in app(|a| [a.hwnd].into_iter().chain(a.others.iter().map(|w| w.hwnd)).collect::<Vec<_>>()) { let _w = enter(h); f(); } }
 
 #[derive(Clone, Copy)]
 pub struct Look { pub back: COLORREF, pub front: COLORREF, pub field: COLORREF, pub ink: COLORREF, pub soft: COLORREF, pub hot: COLORREF, pub mark: COLORREF }
@@ -70,7 +96,7 @@ pub fn app<R>(f: impl FnOnce(&mut App) -> R) -> R { APP.with(|a| f(a.borrow_mut(
 pub fn px(v: i32) -> i32 { v * DPI.load(Ordering::Relaxed) / 96 }
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
 pub fn redraw() { let h = app(|a| a.hwnd); let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); r.bottom = px(TABS + BAR); let _ = InvalidateRect(Some(h), if app(|a| a.current().view.is_some() && !a.home() && !a.broken()) { Some(&r) } else { None }, false); } }
-pub fn later(l: Later) { let h = app(|a| { a.later.push(l); a.hwnd }); unsafe { let _ = PostMessageW(Some(h), WM_LATER, WPARAM(0), LPARAM(0)); } }
+pub fn later(l: Later) { let h = app(|a| { a.later.push((a.hwnd, l)); a.hwnd }); unsafe { let _ = PostMessageW(Some(h), WM_LATER, WPARAM(0), LPARAM(0)); } }
 
 // ---- tabs ----
 pub fn new_tab(url: &str, after: Option<u64>, show: bool, opener: Option<Opener>) -> u64 {
@@ -91,7 +117,7 @@ fn lift(v: Veil) {
     if app(|a| a.current().view.as_ref().is_some_and(|n| n.ctl == v.view.ctl)) { return; }
     if v.shot.get() { let mut r = RECT::default(); unsafe { let _ = GetClientRect(app(|a| a.hwnd), &mut r); let _ = v.view.ctl.SetBounds(RECT { left: 0, top: r.bottom - 1, right: r.right, bottom: r.bottom * 2 - 1 - px(TABS + BAR) }); } } else { show(&v.view, false); }
 }
-pub fn unveil(id: u64) { if let Some(v) = app(|a| a.veil.take_if(|v| v.to == id)) { lift(v); } }
+pub fn unveil(id: u64) { let _w = of_tab(id); if let Some(v) = app(|a| a.veil.take_if(|v| v.to == id)) { lift(v); } }
 fn select(i: usize) { select_from(i, None) }
 fn select_from(i: usize, closed: Option<View>) {
     hide_list(); photo::hide(None); if let Some(v) = app(|a| a.veil.take()) { lift(v); }
@@ -122,7 +148,7 @@ fn cover(id: u64) {
     if photo::show(id, &url) { later_in(6000, move || photo::hide(Some(id))); }
 }
 /// The page has come far enough to take over from its picture.
-pub fn uncover(id: u64, wait: u32) { if photo::covers(id) { later_in(wait, move || photo::hide(Some(id))); } }
+pub fn uncover(id: u64, wait: u32) { let _w = of_tab(id); if photo::covers(id) { later_in(wait, move || photo::hide(Some(id))); } }
 /// Pictures the page before the window goes away, so it is there at once when it comes back.
 fn pictured(then: impl FnOnce() + 'static) { match app(|a| { let t = a.current(); t.view.clone().filter(|_| !a.hidden && !t.home() && t.broken.is_none()).map(|v| (v, t.url.clone())) }) { Some((v, url)) => photo::take(&v, &url, then), None => then() } }
 fn close(i: usize) {
@@ -317,6 +343,7 @@ fn pick(by: isize) {
 // Windows clears only the height of the letters when it draws by itself; the tails of the hint would stay.
 fn wipe(h: HWND) { unsafe { if GetWindowTextLengthW(h) < 2 { let _ = InvalidateRect(Some(h), None, true); } } }
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    let _w = enter(h);
     match m {
         WM_SETFOCUS => { app(|a| { a.typing = true; a.past = store::history(); }); let r = DefSubclassProc(h, m, w, l); wipe(h); redraw(); return r; }
         WM_KILLFOCUS => { app(|a| { a.typing = false; a.past = vec![]; }); find_stop(); hide_list(); let r = DefSubclassProc(h, m, w, l); address(); wipe(h); redraw(); return r; }
@@ -375,7 +402,7 @@ fn take_offer(i: usize) {
 /// Offers to keep a login once its form is gone, which is the sign that it worked.
 fn check_logins() {
     let all: Vec<_> = app(|a| { let off = a.private || !a.prefs.offer; a.tabs.iter_mut().filter_map(|t| { if off || t.sent.as_ref().is_some_and(|s| s.3.elapsed().as_secs() > 60) { t.sent = None; } t.sent.as_ref().filter(|s| s.3.elapsed().as_millis() > 1200).map(|s| (t.id, s.3)) }).collect() });
-    for (id, when) in all { let Some(v) = engine::view(id) else { continue }; let done = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |_, s| { if s != "true" { if let Some(x) = app(|a| a.tabs.iter_mut().find(|t| t.id == id).and_then(|t| if t.sent.as_ref().is_some_and(|x| x.3 == when) { t.sent.take() } else { None })) { later(Later::Do(Box::new(move || offer_save(x.0, x.1, x.2)))); } } Ok(()) }));
+    for (id, when) in all { let Some(v) = engine::view(id) else { continue }; let done = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |_, s| { let _w = of_tab(id); if s != "true" { if let Some(x) = app(|a| a.tabs.iter_mut().find(|t| t.id == id).and_then(|t| if t.sent.as_ref().is_some_and(|x| x.3 == when) { t.sent.take() } else { None })) { later(Later::Do(Box::new(move || offer_save(x.0, x.1, x.2)))); } } Ok(()) }));
         unsafe { let _ = v.web.ExecuteScript(w!("!!window[Symbol.for('wl')]?.waiting()"), &done); } }
 }
 fn offer_save(site: String, user: String, pass: String) {
@@ -410,7 +437,7 @@ pub fn down_new(op: &ICoreWebView2DownloadOperation, path: String, url: String, 
     let cut = |o: &ICoreWebView2DownloadOperation| { let (mut s, mut why) = (COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE); unsafe { let _ = o.State(&mut s); let _ = o.InterruptReason(&mut why); } s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS && why != COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE };
     if let Some(id) = app(|a| a.downs.iter_mut().find(|d| d.tab == tab && d.url == url && d.open() && d.op.as_ref().is_some_and(cut)).map(|d| { d.past.extend(d.op.replace(op.clone())); d.state = 0; d.turn += 1; (d.id, d.turn) })) { return id; }
     let id = app(|a| { let id = a.downs.last().map_or(1, |d| d.id + 1); a.downs.push(Down { id, path: path.clone(), url: url.replace(['\t', '\n'], ""), size: 0, state: 0, op: Some(op.clone()), tab, tries: 0, all: 0, speed: 0.0, was: 0, at: Instant::now(), cut: 0, turn: 0, past: vec![], end: 0 }); id }); DOWN.store(true, Ordering::Relaxed);
-    later(Later::Do(Box::new(move || { save_downs(); layout(); redraw(); bubble::show(true); }))); (id, 0)
+    later(Later::Do(Box::new(move || { save_downs(); each(|| { layout(); redraw(); }); bubble::show(true); }))); (id, 0)
 }
 fn name_of(p: &str) -> &str { p.rsplit(['\\', '/']).next().unwrap_or(p) }
 /// `state`: as in Down, or 6: like 5, but only a few times.
@@ -423,7 +450,7 @@ pub fn down_state(id: u64, state: u8, size: i64) { later(Later::Do(Box::new(move
         if state != 0 { if size > d.cut { d.tries = 0; } d.cut = size; } d.size = size; // further than at the last cut: the waits start short again
         let state = match state { 5 | 6 if d.state == 3 => 3, 6 if d.tries >= 5 => 4, 5 | 6 => 5, s => s }; if !(d.state == 3 && state != 1) { d.state = state; } if d.state == 5 { d.tries += 1; } if d.state == 1 { d.end = bubble::now(); }
         if !d.open() { d.op = None; d.past.clear(); } (d.path.clone(), d.state, d.tries) })) else { return };
-    save_downs(); redraw(); if state == 1 || state == 2 || (state == 5 && tries == 1) { bubble::show(true); } else { bubble::refresh(); }
+    save_downs(); each(redraw); if state == 1 || state == 2 || (state == 5 && tries == 1) { bubble::show(true); } else { bubble::refresh(); }
     // Over a video in full screen only a line of text.
     if app(|a| a.full.is_some()) && state == 1 { panel::tip(&format!("Downloaded {}", name_of(&path)), true); }
     match state { 5 => { later_in(wait(tries) * 1000, move || go_on(id)); } _ => {} }
@@ -448,7 +475,7 @@ pub fn launch(uri: &str, from: &str) {
     unsafe { ShellExecuteW(Some(app(|a| a.hwnd)), w!("open"), &HSTRING::from(uri), None, None, SW_SHOWNORMAL); }
 }
 /// Runs something a little later.
-pub fn later_in(ms: u32, f: impl FnOnce() + 'static) { app(|a| a.soon.push((Instant::now() + std::time::Duration::from_millis(ms as u64), Box::new(f)))); next_timer(); }
+pub fn later_in(ms: u32, f: impl FnOnce() + 'static) { app(|a| a.soon.push((Instant::now() + std::time::Duration::from_millis(ms as u64), a.hwnd, Box::new(f)))); next_timer(); }
 /// One timer serves all waiting work; it always rings for the earliest.
 fn next_timer() { let (h, next) = app(|a| (a.hwnd, a.soon.iter().map(|s| s.0).min())); unsafe { match next { Some(t) => { SetTimer(Some(h), 2, t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1, None); } None => { let _ = KillTimer(Some(h), 2); } } } }
 /// One of our own pages: the tab that shows it already, or a new one.
@@ -538,7 +565,7 @@ fn export_passwords() {
     match std::fs::write(&file, import::as_csv(&all)) { Ok(()) => tell(&format!("{} passwords exported to\n{}", all.len(), file.display())), Err(e) => tell(&format!("The file could not be saved: {e}")) }
 }
 /// Hands text to our own page in that tab, if it still shows it.
-fn hand(id: u64, page: &str, s: &str) { if app(|a| a.tabs.iter().any(|t| t.id == id && t.url == page)) { if let Some(v) = engine::view(id) { unsafe { let _ = v.web.PostWebMessageAsString(&HSTRING::from(s)); } } } }
+fn hand(id: u64, page: &str, s: &str) { if app(|a| a.all().any(|t| t.id == id && t.url == page)) { if let Some(v) = engine::view(id) { unsafe { let _ = v.web.PostWebMessageAsString(&HSTRING::from(s)); } } } }
 fn password(id: u64, k: &str, v: &str) {
     let find = |v: &str| v.parse::<u64>().ok().and_then(|n| vault::load()?.into_iter().find(|l| l.id == n)); let page = "web:passwords"; let out = |r: std::result::Result<(), &'static str>| match r { Ok(()) => engine::go(id, page), Err(e) => tell(e) };
     match k {
@@ -553,7 +580,7 @@ fn password(id: u64, k: &str, v: &str) {
 fn new_picture(id: u64) {
     let Some(from) = choose(w!("Pictures\0*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.avif\0")) else { return }; let Some(small) = icon::picture(&from, 96, 96) else { return tell("This file could not be read as a picture.") };
     let end: String = from.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).collect(); let name = format!("start.{end}"); let old = app(|a| a.prefs.picture.clone()); if std::fs::copy(&from, store::home().join(&name)).is_err() { return tell("The picture could not be copied."); } if !old.is_empty() && old != name { let _ = std::fs::remove_file(store::home().join(old)); }
-    let p = app(|a| { a.paper = None; a.prefs.tint = icon::main_colour(&small); a.prefs.set("picture", &name); a.prefs.set("theme", "Picture"); a.prefs.accent = None; a.prefs.clone() }); p.save(); apply(); again_here(id);
+    each(|| app(|a| a.paper = None)); let p = app(|a| { a.prefs.tint = icon::main_colour(&small); a.prefs.set("picture", &name); a.prefs.set("theme", "Picture"); a.prefs.accent = None; a.prefs.clone() }); p.save(); apply(); again_here(id);
 }
 /// Our page once more, with what changed.
 fn again_here(id: u64) { if let Some(u) = app(|a| a.tabs.iter().find(|t| t.id == id).map(|t| t.url.clone())) { engine::go(id, &u); } }
@@ -562,7 +589,7 @@ fn set(id: u64, what: &str) {
     match k {
         "google" => { new_tab("https://passwords.google.com/options", None, true, None); } "passwords" => import_passwords(), "passwords-out" => guarded(Box::new(export_passwords)), "go" if v.starts_with("web:") => engine::go(id, v), "clear" => clear_data(), "default" => default_browser(), "folder" => unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(store::home().as_path()), None, None, SW_SHOW); },
         "h-del" => store::forget(v), "h-clear" => if ask("Clear history?", "Forgets every page you visited. Logins, bookmarks and passwords stay.", "Clear", "Cancel") { store::clear_history(); engine::go(id, "web:history"); }, "b-del" => { if store::bookmarks().iter().any(|b| b.url == v) { store::toggle_bookmark(v, ""); } }
-        "never-del" => store::replace("never.txt", &store::read("never.txt").lines().filter(|l| *l != v).map(|l| format!("{l}\n")).collect::<String>()), "pic" => new_picture(id), "pic-off" => { let p = app(|a| { let old = std::mem::take(&mut a.prefs.picture); a.prefs.set("picture", ""); a.paper = None; let _ = std::fs::remove_file(store::home().join(old)); a.prefs.clone() }); p.save(); apply(); again_here(id); }
+        "never-del" => store::replace("never.txt", &store::read("never.txt").lines().filter(|l| *l != v).map(|l| format!("{l}\n")).collect::<String>()), "pic" => new_picture(id), "pic-off" => { each(|| app(|a| a.paper = None)); let p = app(|a| { let old = std::mem::take(&mut a.prefs.picture); a.prefs.set("picture", ""); let _ = std::fs::remove_file(store::home().join(old)); a.prefs.clone() }); p.save(); apply(); again_here(id); }
         "dl-ask" => { let s: String = app(|a| a.downs.iter().map(|d| { let (mut n, mut all) = (0, 0); if let Some(o) = &d.op { unsafe { let _ = o.BytesReceived(&mut n); let _ = o.TotalBytesToReceive(&mut all); } } format!("{}\t{n}\t{all}\t{}\n", d.id, d.state) }).collect()); hand(id, "web:downloads", &format!("dl\x1f{s}")); }
         "dl-folder" => { let p = app(|a| a.downs.last().map(|d| d.path.clone())).and_then(|p| std::path::Path::new(&p).parent().map(|p| p.to_path_buf())).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Downloads"))); if let Some(p) = p { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(p.as_path()), None, None, SW_SHOW); } } } "dl-clear" => { app(|a| a.downs.retain(Down::open)); save_downs(); engine::go(id, "web:downloads"); }
         k if k.starts_with("dl-") => if let Ok(n) = v.parse() { down_do(k, n) }, k if k.starts_with("pw-") => password(id, k, v),
@@ -588,11 +615,11 @@ fn get_addons() {
     if app(|a| { a.more = a.getting; std::mem::replace(&mut a.getting, true) }) { return; }
     let h = app(|a| a.hwnd).0 as isize; addons::update_now(move || unsafe { let _ = PostMessageW(Some(HWND(h as _)), WM_UPDATE, WPARAM(10), LPARAM(0)); });
 }
-fn addon_news() { let s = addons::states(app(|a| a.getting || a.adding > 0)); for id in app(|a| a.tabs.iter().map(|t| t.id).collect::<Vec<_>>()) { hand(id, WELCOME, &format!("add\x1f{s}")); } }
-pub fn addon_in(name: &str) { if name == "BTRoblox" && !app(|a| a.tabs.iter().any(|t| t.url == WELCOME)) { panel::tip("BTRoblox is added", true); } addon_news(); }
+fn addon_news() { let s = addons::states(app(|a| a.getting || a.adding > 0)); for id in app(|a| a.all().map(|t| t.id).collect::<Vec<_>>()) { hand(id, WELCOME, &format!("add\x1f{s}")); } }
+pub fn addon_in(name: &str) { if name == "BTRoblox" && !app(|a| a.all().any(|t| t.url == WELCOME)) { panel::tip("BTRoblox is added", true); } addon_news(); }
 fn apply() {
-    store::ENGINE.store(app(|a| a.prefs.search), Ordering::Relaxed); store::PLAIN.store(app(|a| a.prefs.plain), Ordering::Relaxed); look(); fonts(); layout();
-    for v in app(|a| a.tabs.iter().filter_map(|t| t.view.clone().map(|v| (t.id, v))).collect::<Vec<_>>()) { engine::dress(v.0, &v.1.web); } redraw();
+    store::ENGINE.store(app(|a| a.prefs.search), Ordering::Relaxed); store::PLAIN.store(app(|a| a.prefs.plain), Ordering::Relaxed); each(|| { look(); fonts(); layout();
+    for v in app(|a| a.tabs.iter().filter_map(|t| t.view.clone().map(|v| (t.id, v))).collect::<Vec<_>>()) { engine::dress(v.0, &v.1.web); } redraw(); });
 }
 fn tab_menu(i: usize) {
     let Some((id, url, muted, stay, pin, n)) = app(|a| a.tabs.get(i).map(|t| (t.id, t.url.clone(), t.muted, t.stay, t.pin, a.tabs.len()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
@@ -619,7 +646,14 @@ fn default_browser() { unsafe {
 } }
 
 // ---- window ----
-fn save() { if app(|a| a.private) { return; } let Some((tabs, at)) = app(|a| std::mem::take(&mut a.dirty).then(|| (a.tabs.iter().map(|t| (t.url.clone(), t.title.clone(), t.pin)).collect::<Vec<_>>(), a.at))) else { return }; store::save_session(tabs.iter().map(|t| (&*t.0, &*t.1, t.2)), at); }
+/// All windows' tabs in one row, pinned ones first: the next start has one window again.
+fn save() {
+    if app(|a| a.private) { return; }
+    let Some((tabs, at)) = app(|a| std::mem::take(&mut a.dirty).then(|| {
+        let mut w: Vec<(u32, &Vec<Tab>)> = a.others.iter().map(|w| (w.nth, &w.tabs)).chain([(a.nth, &a.tabs)]).collect(); w.sort_by_key(|w| w.0); let cur = a.current().id;
+        let mut all: Vec<_> = a.kept.iter().map(|k| (0, k.0.clone(), k.1.clone(), k.2)).chain(w.into_iter().flat_map(|w| w.1).map(|t| (t.id, t.url.clone(), t.title.clone(), t.pin))).collect(); all.sort_by_key(|t| !t.3); let at = all.iter().position(|t| t.0 == cur).unwrap_or(0); (all, at) })) else { return };
+    store::save_session(tabs.iter().map(|t| (&*t.1, &*t.2, t.3)), at);
+}
 fn look() { unsafe {
     let (mut v, mut n) = (1u32, 4u32); let _ = RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n));
     let (h, old, dark) = app(|a| {
@@ -643,16 +677,16 @@ fn hidden(on: bool) {
 }
 fn run_later() {
     // One at a time: a question waits inside, and the rest must go on meanwhile.
-    if let Some(l) = app(|a| if a.later.is_empty() { None } else { Some(a.later.remove(0)) }) { match l {
+    if let Some((h, l)) = app(|a| if a.later.is_empty() { None } else { Some(a.later.remove(0)) }) { let _w = match &l { Later::Close(id) | Later::Set(id, _) => of_tab(*id), _ => enter(h) }; match l {
         Later::Do(f) => f(),
         Later::Close(id) => { if let Some(i) = app(|a| a.tabs.iter().position(|t| t.id == id)) { close(i); } }
         Later::Set(id, what) => set(id, &what),
         Later::Crashed(id) => { if let Some(v) = engine::view(id) { unsafe { let _ = v.web.Reload(); } } }
-        Later::Lost => { app(|a| for d in a.downs.iter_mut().filter(|d| d.open()) { d.state = 2; d.op = None; }); let (gone, id) = app(|a| { let e = a.env.take(); let v: Vec<_> = a.tabs.iter_mut().map(|t| { t.waking = false; t.trail.slept = true; t.finder = None; t.script.clear(); t.view.take() }).collect(); ((e, v), a.current().id) }); drop(gone); if !app(|a| a.hidden) { engine::wake(id); } redraw(); }
+        Later::Lost => { app(|a| for d in a.downs.iter_mut().filter(|d| d.open()) { d.state = 2; d.op = None; }); let gone = app(|a| { let e = a.env.take(); let v: Vec<_> = a.all_mut().map(|t| { t.waking = false; t.trail.slept = true; t.finder = None; t.script.clear(); t.view.take() }).collect(); (e, v) }); drop(gone); each(|| { let (id, off) = app(|a| (a.current().id, a.hidden)); if !off { engine::wake(id); } redraw(); }); }
     } }
 }
 unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if APP.with(|a| a.try_borrow().map_or(true, |a| a.is_none())) { return DefWindowProcW(h, m, w, l); }
+    let Some(_w) = enter(h) else { return DefWindowProcW(h, m, w, l) };
     let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32); let mut c = RECT::default(); let _ = GetClientRect(h, &mut c);
     match m {
         WM_NCCALCSIZE if w.0 == 1 => { // our own title bar: only its height goes, the sides stay so the window can be resized
@@ -671,6 +705,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         WM_MOVE => { hide_list(); bubble::hide(); panel::place_cards(); panel::tip("", true); let v = app(|a| a.current().view.clone()); if let Some(v) = v { let _ = v.ctl.NotifyParentWindowPositionChanged(); } }
         WM_SETFOCUS => { if app(|a| a.home() && a.full.is_none()) { focus_address(); return LRESULT(0); } let v = app(|a| a.current().view.clone()); if let Some(v) = v { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } return LRESULT(0); }
         WM_MOUSEMOVE => {
+            let far = px(24); if app(|a| a.drag.is_some()) && (x < -far || x > c.right + far || y < -far || y > px(TABS) + far) { tear(); return LRESULT(0); }
             let now = app(|a| { let n = hit(a, x, y, c.right); let mut moved = false;
                 if let Some(from) = a.drag { let n = pins(a); let to = if from < n { (x - px(6)).div_euclid(px(PINNED)).clamp(0, n as i32 - 1) as usize } else { n + ((x - px(6) - pinned_width(a) + a.scroll) / tab_width(a, c.right)).clamp(0, (a.tabs.len() - n) as i32 - 1) as usize }; if to != from { let tab = a.tabs.remove(from); a.tabs.insert(to, tab); a.at = to; a.drag = Some(to); a.dirty = true; moved = true; } }
                 let c = n != a.hot || moved; a.hot = n; c });
@@ -696,7 +731,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { let e = app(|a| a.edit); if GetWindowTextLengthW(e) < 2 { let _ = InvalidateRect(Some(e), None, true); } if app(|a| a.finding) { let s = typed(e); let id = app(|a| { a.term = s.clone(); a.current().id }); engine::find(id, &s); return LRESULT(0); } let now = typed(e); if app(|a| a.typing && !a.pick.and_then(|i| a.hints.get(i)).is_some_and(|h| h.0 == now)) { if GetWindowTextLengthW(app(|a| a.edit)) == 0 { hide_list(); } else { suggest(); } let id = app(|a| a.current().id); engine::wake(id); } // the engine is up by the time the address is typed
             return LRESULT(0); }
         WM_CTLCOLOREDIT => { let (k, b) = app(|a| (a.look, a.box_brush)); let d = HDC(w.0 as _); SetTextColor(d, k.ink); SetBkColor(d, k.front); return LRESULT(b.0 as isize); }
-        WM_TIMER if w.0 == 2 => { let now = Instant::now(); let due = app(|a| { let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut a.soon).into_iter().partition(|s| s.0 <= now); a.soon = rest; due }); next_timer(); for f in due { (f.1)(); } return LRESULT(0); }
+        WM_TIMER if w.0 == 2 => { let now = Instant::now(); let due = app(|a| { let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut a.soon).into_iter().partition(|s| s.0 <= now); a.soon = rest; due }); next_timer(); for f in due { let _w = enter(f.1); (f.2)(); } return LRESULT(0); }
         WM_PROVEN => { let f = app(|a| { if w.0 == 1 { a.proven = Some(Instant::now()); } a.wish.take() }); if w.0 == 1 { if let Some(f) = f { f(); } } return LRESULT(0); }
         WM_TIMER => {
             let off = app(|a| a.hidden); engine::rest(off); save(); check_logins(); if app(|a| a.said.is_some_and(|t| t.elapsed().as_secs() >= 4)) { app(|a| a.said = None); panel::tip("", false); }
@@ -711,22 +746,94 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             match (w.0, app(|a| a.fresh.clone())) { (0, Some(v)) => if ask(&format!("Feather {v} is ready"), "Update now? Feather restarts and your tabs come back.", "Update now", "Later") { again(Again::Update); }, (1, _) => tell("You have the newest version."), (3, _) => tell("Feather has no download page yet, so there is nothing to check."), _ => tell("Could not check for updates. Is the internet working?") } return LRESULT(0);
         }
         WM_LATER => { run_later(); return LRESULT(0); }
-        WM_COPYDATA => { let d = &*(l.0 as *const COPYDATASTRUCT); let s = if d.lpData.is_null() { vec![] } else { std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2).to_vec() }; if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); let u = String::from_utf16_lossy(&s); new_tab(&if u.is_empty() { HOME.to_string() } else { store::to_url(&u) }, None, true, None); return LRESULT(1); }
+        WM_COPYDATA => { let d = &*(l.0 as *const COPYDATASTRUCT); let s = if d.lpData.is_null() { vec![] } else { std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2).to_vec() }; if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); let u = String::from_utf16_lossy(&s); let kept = if u.is_empty() { app(|a| std::mem::take(&mut a.kept)) } else { vec![] };
+            if !kept.is_empty() { let (tabs, at) = app(|a| { let mut v: Vec<Tab> = kept.into_iter().map(|k| { a.next += 1; Tab { pin: k.2, ..Tab::new(a.next, &k.0, &k.1, true) } }).collect(); a.next += 1; v.push(Tab::new(a.next, HOME, "", false)); let n = v.len() - 1; (v, n) }); open_window(|| tabs, at, None); return LRESULT(1); }
+            new_tab(&if u.is_empty() { HOME.to_string() } else { store::to_url(&u) }, None, true, None); return LRESULT(1); }
         WM_SETTINGCHANGE => look(),
-        WM_DPICHANGED => { DPI.store((w.0 & 0xffff) as i32, Ordering::Relaxed); fonts(); let r = &*(l.0 as *const RECT); let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); layout(); return LRESULT(0); }
+        WM_DPICHANGED => { app(|a| a.dpi = (w.0 & 0xffff) as i32); DPI.store((w.0 & 0xffff) as i32, Ordering::Relaxed); fonts(); let r = &*(l.0 as *const RECT); let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); layout(); return LRESULT(0); }
         WM_SYSCOMMAND if w.0 as u32 & 0xFFF0 == SC_MINIMIZE => { pictured(move || { let _ = ShowWindow(h, SW_MINIMIZE); }); return LRESULT(0); }
         WM_CLOSE => {
             if !app(|a| std::mem::take(&mut a.shut)) { pictured(move || { app(|a| a.shut = true); let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }); return LRESULT(0); }
-            if app(|a| a.downs.iter().any(Down::open)) && !ask("Close Feather?", "A download is still running. Closing stops it.", "Close anyway", "Keep it open") { app(|a| a.again = None); return LRESULT(0); }
-            fullscreen(false); app(|a| a.dirty = true); save(); let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() }; if !app(|a| a.private) && GetWindowPlacement(h, &mut p).is_ok() { let r = p.rcNormalPosition; let _ = std::fs::write(store::home().join("window.txt"), format!("{} {} {} {} {}", r.left, r.top, r.right, r.bottom, (p.showCmd == SW_SHOWMAXIMIZED.0 as u32) as u8)); }
-            let gone = app(|a| (a.tabs.iter_mut().filter_map(|t| t.view.take()).collect::<Vec<_>>(), a.env.take())); engine::drop_spare(0); for v in &gone.0 { let _ = v.ctl.Close(); } drop(gone); let _ = DestroyWindow(h); return LRESULT(0);
+            let last = app(|a| a.others.is_empty() || a.again.is_some());
+            if app(|a| a.downs.iter().any(|d| d.open() && (last || a.tabs.iter().any(|t| t.id == d.tab)))) && !ask(if last { "Close Feather?" } else { "Close this window?" }, "A download is still running. Closing stops it.", "Close anyway", "Keep it open") { app(|a| a.again = None); return LRESULT(0); }
+            fullscreen(false); if last { app(|a| a.dirty = true); save(); }
+            for o in app(|a| if last { a.others.iter().map(|w| w.hwnd).collect() } else { vec![] }) { let _w = enter(o); leave(); } leave(); return LRESULT(0);
         }
         WM_ENDSESSION if w.0 != 0 => { app(|a| a.dirty = true); save(); if !app(|a| a.private) { let t = GetLocalTime(); backup::save(&format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)); } }
-        WM_DESTROY => { PostQuitMessage(0); return LRESULT(0); }
+        WM_DESTROY => { if app(|a| a.others.is_empty()) { PostQuitMessage(0); } return LRESULT(0); }
         _ => {}
     }
     DefWindowProcW(h, m, w, l)
 }
+
+// ---- more windows ----
+/// The frame, its address box and the list under that.
+fn frame(class: PCWSTR) -> Result<(HWND, HWND, HWND)> { unsafe {
+    let me: HINSTANCE = GetModuleHandleW(None)?.into();
+    let h = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Feather"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 860, None, None, Some(me), None)?;
+    let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(h), None, Some(me), None)?;
+    Ok((h, edit, CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("FeatherList"), None, WS_POPUP, 0, 0, 10, 10, Some(h), None, Some(me), None)?))
+} }
+/// Where the browser was last time, and whether it filled the screen.
+fn last_place() -> Option<(RECT, bool)> {
+    let s = std::fs::read_to_string(store::home().join("window.txt")).ok()?; let n: Vec<i32> = s.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (n.len() == 5 && n[2] - n[0] > 300 && n[3] - n[1] > 200 && !unsafe { MonitorFromPoint(POINT { x: n[0] + 60, y: n[1] + 10 }, MONITOR_DEFAULTTONULL) }.is_invalid()).then(|| (RECT { left: n[0], top: n[1], right: n[2], bottom: n[3] }, n[4] == 1))
+}
+/// Another window, with these tabs. `at`: a tab was dragged out to there; None: where the browser was last time. The tabs are asked for once the window is there.
+fn open_window(tabs: impl FnOnce() -> Vec<Tab>, at: usize, place: Option<RECT>) -> Option<HWND> { unsafe {
+    let mut name = [0u16; 64]; GetClassNameW(app(|a| a.hwnd), &mut name); let (h, edit, list) = frame(PCWSTR(name.as_ptr())).ok()?; let tabs = tabs(); let (to, big) = place.map(|r| (Some(r), false)).unwrap_or_else(|| last_place().map_or((None, false), |p| (Some(p.0), p.1)));
+    if let Some(r) = to { let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE); }
+    app(|a| { let nth = a.others.iter().map(|w| w.nth).chain([a.nth]).max().unwrap_or(0) + 1; a.dirty = true; a.others.push(Win { hwnd: h, edit, list, tabs, at, nth, torn: place.is_some(), dpi: GetDpiForWindow(h) as i32, ..Default::default() }); });
+    let _ = SetWindowSubclass(edit, Some(edit_proc), 1, 0); let _w = enter(h); look(); fonts(); SetTimer(Some(h), 1, 2000, None);
+    if let Some(v) = app(|a| a.current().view.clone()) { let _ = v.ctl.SetParentWindow(h); }
+    let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED); let _ = ShowWindow(h, if big { SW_SHOWMAXIMIZED } else { SW_SHOW }); let _ = SetForegroundWindow(h); select(at); Some(h)
+} }
+/// The dragged tab left the row of tabs: it gets a window of its own, which hangs on the mouse until it is let go.
+fn tear() { unsafe {
+    let (h, n) = app(|a| (a.hwnd, a.tabs.len())); let Some(i) = app(|a| a.drag.take()).filter(|i| *i < n) else { return }; let _ = ReleaseCapture();
+    let (from, big) = (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), IsZoomed(h).as_bool()); let mut to = h;
+    if n > 1 {
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() }; let _ = GetWindowPlacement(h, &mut p); let r = p.rcNormalPosition; let mut c = POINT::default(); let _ = GetCursorPos(&mut c); let (x, y) = (c.x - px(70), c.y - px(TABS / 2));
+        let take = || { let (t, at) = app(|a| { let t = a.tabs.remove(i); a.at = i.min(a.tabs.len() - 1); (t, a.at) }); select(at); vec![t] };
+        let Some(new) = open_window(take, 0, Some(RECT { left: x, top: y, right: x + r.right - r.left, bottom: y + r.bottom - r.top })) else { return }; to = new; redraw();
+    }
+    let _w = enter(to); later(Later::Do(Box::new(move || {
+        if GetKeyState(VK_LBUTTON.0 as i32) < 0 { let _ = SetForegroundWindow(to); SendMessageW(to, WM_SYSCOMMAND, Some(WPARAM((SC_MOVE | HTCAPTION) as usize)), None); } // Windows moves it, and is back when the button is up
+        dropped(to, from, big);
+    })));
+} }
+/// The window that hung on the mouse is let go: over another one's tabs its tab joins them; on another screen it fills that or at least fits.
+fn dropped(h: HWND, from: HMONITOR, big: bool) { unsafe {
+    if app(|a| a.hwnd) != h { return; } // closed meanwhile
+    let mut p = POINT::default(); let _ = GetCursorPos(&mut p);
+    if let Some(o) = row_at(h, p).filter(|_| app(|a| a.tabs.len() == 1)) {
+        let (t, torn) = app(|a| { a.next += 1; let empty = Tab::new(a.next, HOME, "", false); (std::mem::replace(&mut a.tabs[0], empty), a.torn) });
+        { let Some(_w) = enter(o) else { return }; let mut r = RECT::default(); let _ = GetClientRect(o, &mut r); let _ = ScreenToClient(o, &mut p); if let Some(v) = &t.view { let _ = v.ctl.SetParentWindow(o); }
+          let i = app(|a| { let n = pins(a); let i = (0..a.tabs.len()).filter(|i| { let b = tab_box(a, *i, r.right); (b.left + b.right) / 2 < p.x }).count(); let i = if t.pin { i.min(n) } else { i.max(n) }; a.tabs.insert(i, t); if i <= a.at { a.at += 1; } a.torn &= torn; i }); select(i); let _ = SetForegroundWindow(o); }
+        app(|a| a.torn = true); return leave();
+    }
+    let to = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST); if to == from || IsZoomed(h).as_bool() { return; } if big { let _ = ShowWindow(h, SW_MAXIMIZE); return; }
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() }; let _ = GetMonitorInfoW(to, &mut m); let mut r = RECT::default(); let _ = GetWindowRect(h, &mut r); let s = m.rcWork; let (w, t) = ((r.right - r.left).min(s.right - s.left), (r.bottom - r.top).min(s.bottom - s.top));
+    let _ = SetWindowPos(h, None, r.left.clamp(s.left, s.right - w), r.top.clamp(s.top, s.bottom - t), w, t, SWP_NOZORDER | SWP_NOACTIVATE);
+} }
+/// Our window whose row of tabs is at that place, if it is the first thing to see there under `h`.
+fn row_at(h: HWND, p: POINT) -> Option<HWND> { unsafe {
+    let mut o = h; loop {
+        o = GetWindow(o, GW_HWNDNEXT).ok()?; let mut r = RECT::default(); let _ = GetWindowRect(o, &mut r); let (mut off, clear) = (0u32, GetWindowLongPtrW(o, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0); let _ = DwmGetWindowAttribute(o, DWMWA_CLOAKED, &mut off as *mut _ as _, 4);
+        if !IsWindowVisible(o).as_bool() || IsIconic(o).as_bool() || off != 0 || clear || !inside(&r, p.x, p.y) { continue; }
+        let mut q = p; let _ = ScreenToClient(o, &mut q); return (q.y < px(TABS) && app(|a| a.others.iter().any(|w| w.hwnd == o && w.full.is_none()))).then_some(o);
+    }
+} }
+/// The window at work goes, and the program with the last one. A window from a dragged tab takes its tabs along; those of the first one are kept for the next start.
+fn leave() { unsafe {
+    let (h, torn, last) = app(|a| (a.hwnd, a.torn, a.others.is_empty())); let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    if !torn && !app(|a| a.private) && GetWindowPlacement(h, &mut p).is_ok() { let r = p.rcNormalPosition; let _ = std::fs::write(store::home().join("window.txt"), format!("{} {} {} {} {}", r.left, r.top, r.right, r.bottom, (p.showCmd == SW_SHOWMAXIMIZED.0 as u32) as u8)); }
+    bubble::hide(); photo::hide(None); engine::drop_spare(0); let gone = app(|a| (a.tabs.iter_mut().filter_map(|t| t.view.take()).collect::<Vec<_>>(), a.veil.take(), if last { a.env.take() } else { None })); for v in gone.0.iter().chain(gone.1.iter().filter(|v| v.close).map(|v| &v.view)) { let _ = v.ctl.Close(); } drop(gone); let _ = DestroyWindow(h); if last { return; }
+    let w = app(|a| { let mut w = a.others.remove(0); swap(a, &mut w); let t: Vec<_> = w.tabs.iter().filter(|t| t.url != HOME && t.url != WELCOME).collect(); if torn { a.closed.extend(t.iter().map(|t| (t.url.clone(), t.title.clone()))); let n = a.closed.len().saturating_sub(30); a.closed.drain(..n); } else { a.kept.extend(t.iter().map(|t| (t.url.clone(), t.title.clone(), t.pin))); } a.dirty = true; a.getting = false; w });
+    for f in [w.font, w.icons, w.small, w.small_icons, w.row, w.note, w.big, w.mid, w.glass, w.head] { let _ = DeleteObject(f.into()); } drop(w);
+    for _ in 0..app(|a| a.later.len()) { let _ = PostMessageW(Some(app(|a| a.hwnd)), WM_LATER, WPARAM(0), LPARAM(0)); } next_timer(); engine::quit_if_unused(); // what waited for the closed window goes on here
+    if app(|a| a.again.is_none()) { save(); photo::tidy(false); }
+} }
 
 /// This browser was called Wraith until 0.6. Both use the same data, so the old one must be closed first.
 fn old_name() { unsafe { while [w!("Wraith"), w!("WraithPrivate")].iter().any(|c| FindWindowW(*c, None).is_ok()) {
@@ -746,12 +853,9 @@ fn main() -> Result<()> { unsafe {
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: me, lpszClassName: PCWSTR(class.as_ptr()), hCursor: cursor, hIcon: LoadIconW(Some(me), PCWSTR(1 as _)).unwrap_or_default(), ..Default::default() });
     panel::register(me, cursor);
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(list_proc), hInstance: me, lpszClassName: w!("FeatherList"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
-    let h = CreateWindowExW(WINDOW_EX_STYLE(0), &class, w!("Feather"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 860, None, None, Some(me), None)?;
-    DPI.store(GetDpiForWindow(h) as i32, Ordering::Relaxed);
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bubble::proc), hInstance: me, lpszClassName: w!("FeatherDowns"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
-    let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(h), None, Some(me), None)?;
-    let list = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("FeatherList"), None, WS_POPUP, 0, 0, 10, 10, Some(h), None, Some(me), None)?;
-    APP.with(|a| *a.borrow_mut() = Some(App { hwnd: h, edit, list, tabs: vec![], at: 0, next: 0, closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
+    let (h, edit, list) = frame(PCWSTR(class.as_ptr()))?; let dpi = GetDpiForWindow(h) as i32; DPI.store(dpi, Ordering::Relaxed);
+    APP.with(|a| *a.borrow_mut() = Some(App { others: vec![], dpi, nth: 0, torn: false, cover: None, kept: vec![], hwnd: h, edit, list, tabs: vec![], at: 0, next: 0, closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
         font: HFONT::default(), icons: HFONT::default(), small: HFONT::default(), small_icons: HFONT::default(), row: HFONT::default(), note: HFONT::default(), box_brush: HBRUSH::default(), look: settings::THEMES[0].1, hints: vec![], roll: 0, pick: None, past: vec![], trimmed: false, private, prefs: settings::Prefs::load(), key: addons::random(), sent: None, high: 0, big: HFONT::default(), mid: HFONT::default(), glass: HFONT::default(), head: HFONT::default(), menu: None, cards: vec![], offer: None, tip: String::new(), tipper: HWND::default(), said: None, sites: HashMap::new(), downs: if private { vec![] } else { load_downs() }, skip: false,
         finding: false, term: String::new(), found: (0, 0), proven: None, wish: None, clip: None, soon: vec![], paper: None, sizing: false, veil: None, shut: false, again: None, fresh: if private { None } else { addons::ready() } }));
     let _ = SetWindowSubclass(edit, Some(edit_proc), 1, 0);
@@ -766,7 +870,7 @@ fn main() -> Result<()> { unsafe {
     if !any { app(|a| { a.next = 1; a.tabs.push(Tab::new(1, &if url.is_empty() { start.into() } else { store::to_url(&url) }, "", false)); }); }
     apply();
     let mut big = false;
-    if let Ok(s) = std::fs::read_to_string(home.join("window.txt")) { let n: Vec<i32> = s.split_whitespace().filter_map(|n| n.parse().ok()).collect(); if n.len() == 5 && n[2] - n[0] > 300 && n[3] - n[1] > 200 && !MonitorFromPoint(POINT { x: n[0] + 60, y: n[1] + 10 }, MONITOR_DEFAULTTONULL).is_invalid() { let _ = SetWindowPos(h, None, n[0], n[1], n[2] - n[0], n[3] - n[1], SWP_NOZORDER); big = n[4] == 1; } }
+    if let Some((r, b)) = last_place() { let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER); big = b; }
     let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     let _ = ShowWindow(h, if big { SW_SHOWMAXIMIZED } else { SW_SHOW });
     if any && !url.is_empty() { new_tab(&store::to_url(&url), None, true, None); } else { select(app(|a| a.at)); if app(|a| a.home()) { focus_address(); } }

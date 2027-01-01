@@ -1,3 +1,8 @@
+1.0.9
+	Drag a tab out and it becomes its own window, also on another screen. Videos keep playing.
+	Drag that tab onto another window's tabs to put it back.
+	Light YouTube: nothing lies over the video in Shorts any more; search is a button there.
+	Light YouTube: suggested videos say when they came out.
 1.0.8
 	The download bar has round ends like everything else.
 1.0.7

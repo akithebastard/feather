@@ -41,7 +41,9 @@ if (location.hostname === 'm.youtube.com' && self === top) (() => {
   }
   const pick0 = (s, v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; s.append(o); };
   function tick() {
-    const v = video(), m = mp(), on = location.pathname === '/watch' && v && m; if (!on) return;
+    const v = video(), m = mp(), on = location.pathname === '/watch' && v && m;
+    if (location.pathname !== '/watch' && bar?.isConnected) { document.documentElement.classList.remove('wr'); cover.hidden = true; bar.style.display = 'none'; } // Shorts take over the same player
+    if (!on) return;
     if (!document.adoptedStyleSheets.includes(css)) document.adoptedStyleSheets.push(css);
     if (!bar?.isConnected) { if (!document.getElementById('player-container-id')) return; build(); }
     const ad = m.classList.contains('ad-showing'); document.documentElement.classList.toggle('wr', !ad); cover.hidden = bar.hidden = ad; bar.style.display = ad ? 'none' : ''; if (ad) return; // YouTube's own buttons while an ad plays

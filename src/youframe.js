@@ -2,11 +2,12 @@
 // one column of suggestions, the description in place and the comments below, all moving together.
 if (location.hostname === 'm.youtube.com' && self === top) (() => {
   const css = new CSSStyleSheet(); css.replaceSync(`
+    ytm-badge-and-byline-renderer:has([data-wr-age]):not(:has(.ytBadgeShapeText)) .ytmBadgeAndBylineRendererItemByline{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}[data-wr-age]::after{content:' · ' attr(data-wr-age)}
     @media (min-width:700px){
     #header-bar,.mobile-topbar-header-background{transform:none!important;top:0!important}
     #wr-find{position:fixed;top:6px;left:50%;width:min(600px,42vw);transform:translateX(-50%);height:36px;z-index:5;box-sizing:border-box;border:1px solid #303030;border-radius:18px;background:#121212;color:#aaa;font:16px Roboto,sans-serif;text-align:left;padding:0 16px;cursor:text}#wr-find:hover{border-color:#555}
     html:not([dark],.wr-dark) #wr-find{background:#fff;border-color:#ccc;color:#777}
-    .topbar-button-search-button{visibility:hidden}
+    html:not(.wr-shorts) .topbar-button-search-button{visibility:hidden}
     .mobile-topbar-header .search-bar{max-width:min(600px,42vw)!important;margin:0 auto!important}
     ytm-search{max-width:1100px!important}ytm-search ytm-video-with-context-renderer .media-item-thumbnail-container{flex:0 0 min(360px,38vw)!important;width:min(360px,38vw)!important;height:min(202px,21.4vw)!important}ytm-search ytm-video-with-context-renderer ytm-thumbnail-cover{width:100%!important;height:100%!important}ytm-search ytm-video-with-context-renderer :is(ytm-media-item,.media-item-details){height:auto!important}ytm-search ytm-video-with-context-renderer .media-item-headline{font-size:18px!important;line-height:26px!important;max-height:52px!important}
     ytm-rich-item-renderer .YtmCompactMediaItemMulticolumn{flex-direction:column!important}ytm-rich-item-renderer .YtmCompactMediaItemMulticolumn :is(.YtmCompactMediaItemImage,ytm-compact-thumbnail){width:100%!important;height:auto!important;aspect-ratio:16/9}ytm-rich-item-renderer .YtmCompactMediaItemMulticolumn .YtmCompactMediaItemMetadata{width:100%!important;margin:4px 0 16px -8px}
@@ -128,11 +129,28 @@ if (location.hostname === 'm.youtube.com' && self === top) (() => {
     const teaser = $('yt-video-metadata-carousel-view-model'); if (!teaser || $('ytm-engagement-panel') || tries > 3 || Date.now() - asked < 2500) return;
     if (scrollY > 40 || teaser.getBoundingClientRect().bottom < innerHeight) { asked = Date.now(); tries++; teaser.click(); }
   }
+  // Suggestions come without a date. The player answer of a video has it; each one on the screen is asked for once.
+  const born = new Map(); let waiting = 0;
+  const ago = s => { for (const [n, u] of [[31536000, 'y'], [2629800, 'mo'], [604800, 'w'], [86400, 'd'], [3600, 'h']]) if (s >= n) return (s / n | 0) + u + ' ago'; return Math.max(1, s / 60 | 0) + 'm ago'; };
+  async function ask(id) {
+    waiting++; born.set(id, 0); try { const r = await fetch('/youtubei/v1/player?prettyPrint=false', { method: 'POST', credentials: 'omit', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ context: ytcfg.get('INNERTUBE_CONTEXT'), videoId: id }) }); born.set(id, Date.parse((await r.json()).microformat?.playerMicroformatRenderer?.publishDate) || 0); } catch {} waiting--;
+  }
+  function ages() {
+    for (const item of document.querySelectorAll('ytm-media-item')) {
+      const lines = [...item.querySelectorAll('.ytmBadgeAndBylineRendererItemByline')].filter(e => e.textContent.trim()), views = lines.at(-1), shown = item.querySelector('[data-wr-age]'); if (shown && shown !== views) delete shown.dataset.wrAge;
+      if (!views) continue; // shortcut: knows English only; other languages keep YouTube's own line
+      const link = item.querySelector('a[href*="/watch?"]'), id = link && /views?$/i.test(views.textContent.trim()) && !lines.some(e => /\bago$/.test(e.textContent.trim())) ? new URL(link.href).searchParams.get('v') : null, when = id && born.get(id);
+      if (when) { const a = ago((Date.now() - when) / 1000); if (views.dataset.wrAge !== a) views.dataset.wrAge = a; } else if (views.dataset.wrAge) delete views.dataset.wrAge; // the row may show another video now
+      if (id && when === undefined && waiting < 4) { const y = item.getBoundingClientRect(); if (y.height && y.bottom > 0 && y.top < innerHeight) ask(id); }
+    }
+  }
   function tick() {
     const root = document.documentElement; if (!document.body) return; if (!document.adoptedStyleSheets.includes(css)) document.adoptedStyleSheets.push(css);
     const watch = location.pathname === '/watch'; if (root.classList.contains('wr-watch') !== watch) { root.classList.toggle('wr-watch', watch); dispatchEvent(new Event('resize')); }
     root.classList.toggle('wr-dark', getComputedStyle(document.body).backgroundColor.match(/\d+/)?.[0] < 128 || !!$('html[darker-dark-theme],html[dark]'));
-    const glass = $('.topbar-button-search-button'); let find = $('#wr-find'); if (glass && !find) { find = el('button', 'wr-find', glass.ariaLabel || 'Search'); find.onclick = () => { $('.topbar-button-search-button')?.click(); setTimeout(() => $('yt-searchbox input[name=search_query]')?.focus(), 60); }; document.body.append(find); } else if (find) find.hidden = !glass; if (find) find.style.display = glass && !document.fullscreenElement ? '' : 'none';
+    const shorts = location.pathname.startsWith('/shorts'); document.documentElement.classList.toggle('wr-shorts', shorts); // the field would lie on the video there, so only its button shows
+    const glass = $('.topbar-button-search-button'); let find = $('#wr-find'); if (glass && !find) { find = el('button', 'wr-find', glass.ariaLabel || 'Search'); find.onclick = () => { $('.topbar-button-search-button')?.click(); setTimeout(() => $('yt-searchbox input[name=search_query]')?.focus(), 60); }; document.body.append(find); } else if (find) find.hidden = !glass; if (find) find.style.display = glass && !shorts && !document.fullscreenElement ? '' : 'none';
+    if (!document.hidden) ages();
     if (!watch || innerWidth < 1000) return; const info = $('#movie_player')?.getPlayerResponse?.()?.videoDetails;
     if (info?.videoId && info.videoId === new URLSearchParams(location.search).get('v')) about(info); place(); comments();
   }

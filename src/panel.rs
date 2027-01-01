@@ -10,9 +10,9 @@ pub fn pump(done: impl Fn() -> bool) -> bool { unsafe {
     let mut m = MSG::default();
     while !done() {
         if !GetMessageW(&mut m, None, 0, 0).as_bool() { PostQuitMessage(m.wParam.0 as i32); return false; }
-        if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && (card_key(m.hwnd, m.wParam.0 as u32) || shortcut(m.wParam.0 as u32, true)) { continue; }
+        let at = enter(m.hwnd); if (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN) && (card_key(m.hwnd, m.wParam.0 as u32) || shortcut(m.wParam.0 as u32, true)) { continue; }
         if m.message == WM_CHAR && matches!(m.wParam.0, 9 | 13 | 27) && app(|a| a.cards.iter().any(|c| c.boxes.iter().any(|b| b.1 == m.hwnd))) { continue; }
-        let _ = TranslateMessage(&m); DispatchMessageW(&m);
+        drop(at); let _ = TranslateMessage(&m); DispatchMessageW(&m);
     } true
 } }
 pub fn width(s: &str, f: HFONT) -> i32 { unsafe { let d = GetDC(None); let old = SelectObject(d, f.into()); let mut z = SIZE::default(); let _ = GetTextExtentPoint32W(d, &wide(s), &mut z); SelectObject(d, old); ReleaseDC(None, d); z.cx } }
@@ -51,6 +51,7 @@ pub fn menu_key(k: VIRTUAL_KEY) -> bool {
     unsafe { let _ = InvalidateRect(Some(h), None, false); let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0)); } true
 }
 unsafe extern "system" fn menu_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let _w = enter(h);
     let row = |l: LPARAM| { let y = (l.0 >> 16) as i16 as i32; app(|a| { let mut t = px(6); a.menu.as_ref()?.items.iter().position(|i| { let hit = y >= t && y < t + tall(i); t += tall(i); hit }).filter(|i| a.menu.as_ref().is_some_and(|m| m.items[*i].0 != 0)) }) };
     match m {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -110,6 +111,7 @@ const WM_GLIDE: u32 = WM_APP + 9;
 fn glide(at: i32, to: i32, secs: f32) -> i32 { let left = to - at; let step = (left as f32 * (1.0 - (-secs / 0.07).exp())).round() as i32; at + if step == 0 { left.signum() } else { step } }
 #[cfg(test)] #[test] fn glides() { for (from, to) in [(0, 100), (100, 0), (5, 5)] { let (mut at, mut n) = (from, 0); while at != to { let next = glide(at, to, 1.0 / 75.0); assert!((to - next).abs() < (to - at).abs()); at = next; n += 1; } assert!(n < 40); } }
 unsafe extern "system" fn card_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let _w = enter(h);
     let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); let hit = |l: LPARAM| { let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32); app(|a| { let c = a.cards.iter().find(|c| c.hwnd == h)?; (0..c.buttons.len()).find(|i| inside(&card_button(a, c, *i, &r), x, y)) }) };
     match m {
         WM_MOUSEMOVE => { let i = hit(l); if app(|a| a.cards.iter_mut().find(|c| c.hwnd == h).is_some_and(|c| std::mem::replace(&mut c.hot, i) != i)) { let _ = InvalidateRect(Some(h), None, false); } let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
@@ -148,7 +150,7 @@ pub fn tip(s: &str, message: bool) { unsafe {
     if s.is_empty() || app(|a| a.hidden) { let _ = ShowWindow(old, SW_HIDE); return; } let h = if old.is_invalid() { let Some(h) = make(w!("FeatherTip"), "", 10, 10) else { return }; soften(h); app(|a| a.tipper = h); h } else { old };
     let mut r = RECT::default(); let _ = GetClientRect(o, &mut r); let mut p = POINT { x: px(8), y: r.bottom - px(38) }; let _ = ClientToScreen(o, &mut p); let w = (width(s, f) + px(26)).min(r.right * 6 / 10); let _ = SetWindowPos(h, Some(HWND_TOP), p.x, p.y, w, px(30), SWP_NOACTIVATE | SWP_SHOWWINDOW); let _ = InvalidateRect(Some(h), None, false);
 } }
-unsafe extern "system" fn tip_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { match m { WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize), WM_PAINT => { draw(h, |a, cv, r| text(cv.dc, RECT { left: px(12), right: r.right - px(12), ..r }, &a.tip, if a.said.is_some() { a.look.ink } else { a.look.soft }, a.font, DT_LEFT)); LRESULT(0) } _ => DefWindowProcW(h, m, w, l) } }
+unsafe extern "system" fn tip_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { let _w = enter(h); match m { WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize), WM_PAINT => { draw(h, |a, cv, r| text(cv.dc, RECT { left: px(12), right: r.right - px(12), ..r }, &a.tip, if a.said.is_some() { a.look.ink } else { a.look.soft }, a.font, DT_LEFT)); LRESULT(0) } _ => DefWindowProcW(h, m, w, l) } }
 
 // ---- the list under a field ----
 pub enum Pic { Site(String), Glyph(&'static str) }
@@ -175,6 +177,7 @@ pub fn reveal(h: HWND) { let to = app(|a| { let p = a.pick.map_or(0, |p| p as i3
 /// Where the scroll mark sits: its top and height.
 fn thumb(a: &App) -> (i32, i32) { let (fit, max) = span(a); let all = px(36) * fit; let t = (all * fit / (fit + max).max(1)).max(px(28)); (px(6) + if max > 0 { (all - t) * a.roll / max } else { 0 }, t) }
 pub unsafe extern "system" fn list_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let _w = enter(h);
     let row = |l: LPARAM| usize::try_from(((l.0 >> 16) as i16 as i32 - px(6)).div_euclid(px(36))).ok().map(|i| i + app(|a| a.roll) as usize).filter(|i| *i < app(|a| rows(a).len()));
     match m {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),

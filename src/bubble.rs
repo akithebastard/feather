@@ -49,6 +49,7 @@ pub fn hide() { if let Some(b) = app(|a| a.bubble.take()) { unsafe { let _ = Des
 pub fn toggle() { if app(|a| a.bubble.is_some()) { hide() } else { show(false) } }
 
 pub unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let _w = enter(h);
     let mut r = RECT::default(); let _ = GetClientRect(h, &mut r);
     match m {
         WM_PAINT => panel::draw(h, |a, cv, r| {

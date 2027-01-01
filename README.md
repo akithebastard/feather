@@ -22,6 +22,7 @@ Most browsers bring a whole web engine with them. Feather uses the one that is a
 
 - The start page needs **under 2 MB of memory**. The engine starts when you open a website.
 - Tabs you are not using go to sleep and come back where you left them.
+- Drag a tab out to give it its own window, on a second screen for example. Videos keep playing.
 - Nothing runs in the background after you close it.
 
 ## What it does

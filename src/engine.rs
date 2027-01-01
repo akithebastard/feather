@@ -23,7 +23,7 @@ fn take(f: impl FnOnce(*mut PWSTR) -> Result<()>) -> String {
     unsafe { let s = p.to_string().unwrap_or_default(); CoTaskMemFree(Some(p.0 as _)); s }
 }
 fn flag(f: impl FnOnce(*mut BOOL) -> Result<()>) -> bool { let mut b = BOOL(0); f(&mut b).is_ok() && b.as_bool() }
-fn tab<R>(id: u64, f: impl FnOnce(&mut Tab) -> R) -> Option<R> { app(|a| a.tabs.iter_mut().find(|t| t.id == id).map(f)) }
+fn tab<R>(id: u64, f: impl FnOnce(&mut Tab) -> R) -> Option<R> { app(|a| a.all_mut().find(|t| t.id == id).map(f)) }
 pub fn view(id: u64) -> Option<View> { tab(id, |t| t.view.clone()).flatten() }
 
 pub fn wake(id: u64) {
@@ -49,7 +49,7 @@ fn start() {
     unsafe { opts.set_are_browser_extensions_enabled(true); opts.set_is_custom_crash_reporting_enabled(true); /* crash reports stay on this PC */ if let Ok(f) = std::env::var("FEATHER_FLAGS") { opts.set_additional_browser_arguments(f); } } // the variable is for tests
     let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
         let Some(env) = env else { return failed(hr) };
-        let wait: Vec<u64> = app(|a| { a.starting = false; a.env = Some(env.clone()); a.tabs.iter().filter(|t| t.waking).map(|t| t.id).collect() });
+        let wait: Vec<u64> = app(|a| { a.starting = false; a.env = Some(env.clone()); a.all().filter(|t| t.waking).map(|t| t.id).collect() });
         for id in wait { open(&env, id); } if SPARE.with(|s| s.borrow().0) { make_spare(&env); }
         Ok(())
     }));
@@ -57,10 +57,11 @@ fn start() {
     if let Err(e) = unsafe { CreateCoreWebView2EnvironmentWithOptions(None, &HSTRING::from(store::home().join("engine").as_path()), &opts, &done) } { let _ = failed(Err(e)); }
 }
 fn failed(hr: Result<()>) -> Result<()> {
-    app(|a| { a.starting = false; a.env = None; for t in &mut a.tabs { t.waking = false; } a.trouble = Some(format!("The web engine did not start: {}", hr.err().map_or(String::new(), |e| e.to_string()))); });
+    app(|a| { a.starting = false; a.env = None; for t in a.all_mut() { t.waking = false; } a.trouble = Some(format!("The web engine did not start: {}", hr.err().map_or(String::new(), |e| e.to_string()))); });
     redraw(); Ok(())
 }
 fn open(env: &ICoreWebView2Environment, id: u64) {
+    let _w = crate::of_tab(id);
     if let Some(c) = take_spare() { if ready(id, &c).is_ok() { return; } tab(id, |t| t.view = None); unsafe { let _ = c.Close(); } } // a spare that went bad: make a new one
     let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, ctl| {
         let Some(ctl) = ctl else { return failed(hr) };
@@ -73,7 +74,7 @@ fn open(env: &ICoreWebView2Environment, id: u64) {
 }
 
 fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
-    let web = ctl.CoreWebView2()?;
+    let _w = crate::of_tab(id); let web = ctl.CoreWebView2()?; ctl.SetParentWindow(app(|a| a.hwnd))?; // made ahead for another window, or the tab has moved since
     let Some((url, place, opener)) = tab(id, |t| (t.url.clone(), t.place.clone(), t.opener.take())) else { return ctl.Close() };
     app(|a| a.trouble = None);
     let mut token = 0;
@@ -85,7 +86,7 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         if let Ok(p) = p.cast::<ICoreWebView2Profile7>() { if !app(|a| a.private) { extensions(&p); } }
     }
     tab(id, |t| t.script.clear()); dress(id, &web); // script numbers start again in each view, so the old one would name the new script
-    web.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, a| {
+    web.add_WebMessageReceived(&WebMessageReceivedEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) }; let s = take(|p| a.TryGetWebMessageAsString(p));
         if s == "V" { crate::later(crate::Later::Do(Box::new(move || crate::unveil(id)))); return Ok(()); } // the page has painted
         if s == "S" { spare(); return Ok(()); } // the mouse is on a link that opens a new tab
@@ -96,24 +97,24 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
     })), &mut token)?;
     web.AddScriptToExecuteOnDocumentCreated(WATCH, None)?; web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(include_str!("login.js")), None)?;
 
-    web.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |w, _| {
+    web.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
         let Some(w) = w else { return Ok(()) };
         let (url, back, fwd) = (take(|p| w.Source(p)), flag(|p| w.CanGoBack(p)), flag(|p| w.CanGoForward(p)));
         let own = tab(id, |t| t.url.starts_with("web:") && url == "about:blank").unwrap_or(true);
         if !own && !url.is_empty() { tab(id, |t| { t.trail.moved(&url, back, fwd); if t.url.split('/').nth(2) != url.split('/').nth(2) { t.icon = None; } t.url = url; }); crate::address(); app(|a| a.dirty = true); }
         fit(id); redraw(); Ok(())
     })), &mut token)?;
-    web.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |w, _| {
+    web.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
         if let Some(w) = w { let s = take(|p| w.DocumentTitle(p)); tab(id, |t| t.title = s); app(|a| a.dirty = true); redraw(); }
         Ok(())
     })), &mut token)?;
-    web.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |w, a| {
+    web.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |w, a| { let _w = crate::of_tab(id);
         if let (Some(w), Some(a)) = (&w, &a) { if let Some(to) = light_youtube(&take(|p| a.Uri(p))) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } if let Some(to) = plain(&take(|p| a.Uri(p))).filter(|_| tab(id, |t| t.plain.replace(Instant::now()).is_none_or(|x| x.elapsed().as_secs() > 20)) == Some(true)) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } darken(w, &take(|p| a.Uri(p))); }
         if let Some(v) = view(id) { behind(&v.ctl, true); } crate::later(crate::Later::Do(Box::new(move || crate::hide_offer(id)))); tab(id, |t| { t.dialogs = 0; t.loading = true; t.capture = false; }); redraw(); Ok(())
     })), &mut token)?;
-    if let Ok(w) = web.cast::<ICoreWebView2_2>() { w.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |web2, _| { if let Some(v) = view(id) { behind(&v.ctl, false); } if let Some(p) = tab(id, |t| t.place.clone().filter(|p| p.url == t.url)).flatten() { put(web2.as_ref(), &p); } crate::later(crate::Later::Do(Box::new(move || { crate::later_in(90, move || crate::unveil(id)); crate::uncover(id, 600); }))); Ok(()) })), &mut token)?; }
-    web.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, a| { if a.is_some_and(|a| !flag(|p| a.IsErrorPage(p))) && tab(id, |t| t.broken.take()).flatten().is_some() { layout(); redraw(); } Ok(()) })), &mut token)?;
-    web.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |w, a| {
+    if let Ok(w) = web.cast::<ICoreWebView2_2>() { w.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |web2, _| { let _w = crate::of_tab(id); if let Some(v) = view(id) { behind(&v.ctl, false); } if let Some(p) = tab(id, |t| t.place.clone().filter(|p| p.url == t.url)).flatten() { put(web2.as_ref(), &p); } crate::later(crate::Later::Do(Box::new(move || { crate::later_in(90, move || crate::unveil(id)); crate::uncover(id, 600); }))); Ok(()) })), &mut token)?; }
+    web.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id); if a.is_some_and(|a| !flag(|p| a.IsErrorPage(p))) && tab(id, |t| t.broken.take()).flatten().is_some() { layout(); redraw(); } Ok(()) })), &mut token)?;
+    web.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |w, a| { let _w = crate::of_tab(id);
         let Some(w) = w else { return Ok(()) };
         if let Some(a) = a.filter(|a| !flag(|p| a.IsSuccess(p))) {
             let mut why = COREWEBVIEW2_WEB_ERROR_STATUS(0); a.WebErrorStatus(&mut why)?; if why == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED { return Ok(()); }
@@ -134,7 +135,7 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         }
         redraw(); Ok(())
     })), &mut token)?;
-    web.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+    web.add_NewWindowRequested(&NewWindowRequestedEventHandler::create(Box::new(move |_, args| { let _w = crate::of_tab(id);
         let Some(args) = args else { return Ok(()) };
         // Middle click or Ctrl: behind this one, as in other browsers.
         let behind = GetAsyncKeyState(VK_MBUTTON.0 as i32) != 0 || GetKeyState(VK_CONTROL.0 as i32) < 0;
@@ -143,17 +144,17 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         let wait = args.GetDeferral()?; args.SetHandled(true)?;
         crate::new_tab(&url, Some(id), !behind, Some(Opener { args, wait })); Ok(())
     })), &mut token)?;
-    web.add_WindowCloseRequested(&WindowCloseRequestedEventHandler::create(Box::new(move |_, _| { crate::later(crate::Later::Close(id)); Ok(()) })), &mut token)?;
-    web.add_ContainsFullScreenElementChanged(&ContainsFullScreenElementChangedEventHandler::create(Box::new(move |w, _| {
+    web.add_WindowCloseRequested(&WindowCloseRequestedEventHandler::create(Box::new(move |_, _| { let _w = crate::of_tab(id); crate::later(crate::Later::Close(id)); Ok(()) })), &mut token)?;
+    web.add_ContainsFullScreenElementChanged(&ContainsFullScreenElementChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
         if let Some(w) = w { crate::fullscreen(flag(|p| w.ContainsFullScreenElement(p))); } Ok(())
     })), &mut token)?;
-    web.add_PermissionRequested(&PermissionRequestedEventHandler::create(Box::new(move |_, a| {
+    web.add_PermissionRequested(&PermissionRequestedEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) }; let mut k = COREWEBVIEW2_PERMISSION_KIND(0); a.PermissionKind(&mut k)?; if k == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || k == COREWEBVIEW2_PERMISSION_KIND_CAMERA { tab(id, |t| t.capture = true); }
         let Some(what) = wish(k) else { return Ok(()) }; let (wait, who) = (a.GetDeferral()?, panel::host(&take(|p| a.Uri(p))));
         crate::later(crate::Later::Do(Box::new(move || { let r = panel::card(&format!("{who} wants to {what}"), "Feather remembers your answer for this site.", &[], &["Allow", "Block"], false);
             match r { Some((0, _)) => { let _ = a.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW); } Some(_) => { let _ = a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY); } None => { if let Ok(a) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() { let _ = a.SetSavesInProfile(false); } let _ = a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY); } } let _ = wait.Complete(); }))); Ok(())
     })), &mut token)?;
-    web.add_ScriptDialogOpening(&ScriptDialogOpeningEventHandler::create(Box::new(move |_, a| {
+    web.add_ScriptDialogOpening(&ScriptDialogOpeningEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) }; let mut k = COREWEBVIEW2_SCRIPT_DIALOG_KIND(0); a.Kind(&mut k)?; let n = tab(id, |t| { t.dialogs += 1; t.dialogs }).unwrap_or(99); if n > 90 { return Ok(()); } // the user silenced this page
         let (wait, who, text, given) = (a.GetDeferral()?, panel::host(&take(|p| a.Uri(p))), take(|p| a.Message(p)), take(|p| a.DefaultText(p)));
         crate::later(crate::Later::Do(Box::new(move || {
@@ -162,37 +163,37 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
             if let Some((i, said)) = r { if i == 0 { if let Some(s) = said.first() { let _ = a.SetResultText(&HSTRING::from(s)); } let _ = a.Accept(); } else if n > 2 && i == if k == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT { 1 } else { 2 } { tab(id, |t| t.dialogs = 90); } } let _ = wait.Complete();
         }))); Ok(())
     })), &mut token)?;
-    if let Ok(w) = web.cast::<ICoreWebView2_10>() { w.add_BasicAuthenticationRequested(&BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, a| {
+    if let Ok(w) = web.cast::<ICoreWebView2_10>() { w.add_BasicAuthenticationRequested(&BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) }; let (wait, who) = (a.GetDeferral()?, panel::host(&take(|p| a.Uri(p))));
         crate::later(crate::Later::Do(Box::new(move || { match panel::card(&format!("Log in to {who}"), "", &[("Name", "", false), ("Password", "", true)], &["Log in", "Cancel"], false) { Some((0, s)) => if let Ok(r) = a.Response() { let _ = r.SetUserName(&HSTRING::from(&s[0])); let _ = r.SetPassword(&HSTRING::from(&s[1])); }, _ => { let _ = a.SetCancel(true); } } let _ = wait.Complete(); }))); Ok(())
     })), &mut token)?; }
-    if let Ok(w) = web.cast::<ICoreWebView2_12>() { w.add_StatusBarTextChanged(&StatusBarTextChangedEventHandler::create(Box::new(move |w, _| { if let Some(w) = w.and_then(|w| w.cast::<ICoreWebView2_12>().ok()) { if app(|a| a.current().id == id) { let s = take(|p| w.StatusBarText(p)); crate::later(crate::Later::Do(Box::new(move || panel::tip(&s, false)))); } } Ok(()) })), &mut token)?; }
-    if let Ok(w) = web.cast::<ICoreWebView2_18>() { w.add_LaunchingExternalUriScheme(&LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, a| {
+    if let Ok(w) = web.cast::<ICoreWebView2_12>() { w.add_StatusBarTextChanged(&StatusBarTextChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id); if let Some(w) = w.and_then(|w| w.cast::<ICoreWebView2_12>().ok()) { if app(|a| a.current().id == id) { let s = take(|p| w.StatusBarText(p)); crate::later(crate::Later::Do(Box::new(move || panel::tip(&s, false)))); } } Ok(()) })), &mut token)?; }
+    if let Ok(w) = web.cast::<ICoreWebView2_18>() { w.add_LaunchingExternalUriScheme(&LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) }; a.SetCancel(true)?; tab(id, |t| t.away = Some(Instant::now())); let (uri, from) = (take(|p| a.Uri(p)), take(|p| a.InitiatingOrigin(p))); crate::later(crate::Later::Do(Box::new(move || crate::launch(&uri, &from)))); Ok(())
     })), &mut token)?; }
-    web.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, a| {
+    web.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) };
         let mut k = COREWEBVIEW2_PROCESS_FAILED_KIND(0); a.ProcessFailedKind(&mut k)?;
         if k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED { crate::later(crate::Later::Lost) } else if k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED { crate::later(crate::Later::Crashed(id)) }
         Ok(())
     })), &mut token)?;
-    ctl.add_AcceleratorKeyPressed(&AcceleratorKeyPressedEventHandler::create(Box::new(move |_, a| {
+    ctl.add_AcceleratorKeyPressed(&AcceleratorKeyPressedEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
         let Some(a) = a else { return Ok(()) };
         let (mut kind, mut key) = (COREWEBVIEW2_KEY_EVENT_KIND(0), 0); a.KeyEventKind(&mut kind)?; a.VirtualKey(&mut key)?;
         if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) && crate::shortcut(key, false) { a.SetHandled(true)?; }
         Ok(())
     })), &mut token)?;
     if let Ok(w) = web.cast::<ICoreWebView2_8>() {
-        w.add_IsDocumentPlayingAudioChanged(&IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |w, _| {
+        w.add_IsDocumentPlayingAudioChanged(&IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
             if let Some(w) = w.and_then(|w| w.cast::<ICoreWebView2_8>().ok()) { let on = flag(|p| w.IsDocumentPlayingAudio(p)); tab(id, |t| { t.audio = on; t.seen = t.seen.max(Instant::now()); }); redraw(); } Ok(())
         })), &mut token)?;
         if tab(id, |t| t.muted) == Some(true) { w.SetIsMuted(true)?; }
     }
     if let Ok(w) = web.cast::<ICoreWebView2_4>() {
-        w.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |_, a| {
+        w.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
             let Some(a) = a else { return Ok(()) }; a.SetHandled(true)?; tab(id, |t| t.away = Some(Instant::now()));
             let (op, path) = (a.DownloadOperation()?, take(|p| a.ResultFilePath(p))); let url = take(|p| op.Uri(p)); let mut token = 0; let (me, turn) = crate::down_new(&op, path, url, id); if turn > 0 { a.SetResultFilePath(&HSTRING::from(crate::down_path(me)))?; }
-            op.add_StateChanged(&StateChangedEventHandler::create(Box::new(move |d, _| {
+            op.add_StateChanged(&StateChangedEventHandler::create(Box::new(move |d, _| { let _w = crate::of_tab(id);
                 let mut s = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS; if let Some(d) = &d { d.State(&mut s)?; }
                 if let Some(d) = d.filter(|_| crate::down_is(me, turn)) { let mut n = 0; d.BytesReceived(&mut n)?; crate::down_state(me, if s == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED { 1 } else if s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS { 0 } else {
                     let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE; d.InterruptReason(&mut why)?; if !flag(|p| d.CanResume(p)) { 2 } else { stopped(why) } }, n); } Ok(())
@@ -200,19 +201,19 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         })), &mut token)?;
     }
     if let Ok(w) = web.cast::<ICoreWebView2_11>() {
-        w.add_ContextMenuRequested(&ContextMenuRequestedEventHandler::create(Box::new(move |_, a| {
+        w.add_ContextMenuRequested(&ContextMenuRequestedEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
             let Some(a) = a else { return Ok(()) }; let items = entries(&a.MenuItems()?); let mut at = POINT::default(); a.Location(&mut at)?; a.SetHandled(true)?; let wait = a.GetDeferral()?;
             crate::later(crate::Later::Do(Box::new(move || { if let Some(c) = context(&items, crate::in_page(at)) { let _ = a.SetSelectedCommandId(c); } let _ = wait.Complete(); }))); Ok(())
         })), &mut token)?;
     }
     if let Ok(w) = web.cast::<ICoreWebView2_15>() {
-        w.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| {
+        w.add_FaviconChanged(&FaviconChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
             let Some(w) = w.and_then(|w| w.cast::<ICoreWebView2_15>().ok()) else { return Ok(()) };
-            w.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &GetFaviconCompletedHandler::create(Box::new(move |_, s| { let i = s.and_then(|s| crate::icon::read(&s)); tab(id, |t| if i.is_some() { t.icon = i }); redraw(); Ok(()) })))
+            w.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &GetFaviconCompletedHandler::create(Box::new(move |_, s| { let _w = crate::of_tab(id); let i = s.and_then(|s| crate::icon::read(&s)); tab(id, |t| if i.is_some() { t.icon = i }); redraw(); Ok(()) })))
         })), &mut token)?;
     }
 
-    ctl.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |c, _| { let mut z = 1.0; if let Some(c) = c { c.ZoomFactor(&mut z)?; zoomed(id, z); } Ok(()) })), &mut token)?;
+    ctl.add_ZoomFactorChanged(&ZoomFactorChangedEventHandler::create(Box::new(move |c, _| { let _w = crate::of_tab(id); let mut z = 1.0; if let Some(c) = c { c.ZoomFactor(&mut z)?; zoomed(id, z); } Ok(()) })), &mut token)?;
     let v = View { ctl: ctl.clone(), web: web.clone() };
     tab(id, |t| { t.view = Some(v.clone()); t.waking = false; t.seen = Instant::now(); });
     layout();
@@ -281,7 +282,7 @@ fn context(all: &[Entry], at: POINT) -> Option<i32> { let i = panel::popup(&all.
 // ---- find on page ----
 pub fn find(id: u64, term: &str) { let _ = (|| -> Result<()> { unsafe {
     let (Some(v), Some(env)) = (view(id), app(|a| a.env.clone())) else { return Ok(()) }; let f = match tab(id, |t| t.finder.clone()).flatten() { Some(f) => f, None => {
-        let f = v.web.cast::<ICoreWebView2_28>()?.Find()?; let mut token = 0; let count = move |f: Option<ICoreWebView2Find>| { if let Some(f) = f { let (mut n, mut i) = (0, 0); let _ = f.MatchCount(&mut n); let _ = f.ActiveMatchIndex(&mut i); app(|a| a.found = (i.max(0), n.max(0))); redraw(); } Ok(()) };
+        let f = v.web.cast::<ICoreWebView2_28>()?.Find()?; let mut token = 0; let count = move |f: Option<ICoreWebView2Find>| { let _w = crate::of_tab(id); if let Some(f) = f { let (mut n, mut i) = (0, 0); let _ = f.MatchCount(&mut n); let _ = f.ActiveMatchIndex(&mut i); app(|a| a.found = (i.max(0), n.max(0))); redraw(); } Ok(()) };
         f.add_MatchCountChanged(&FindMatchCountChangedEventHandler::create(Box::new(move |f, _| count(f))), &mut token)?; f.add_ActiveMatchIndexChanged(&FindActiveMatchIndexChangedEventHandler::create(Box::new(move |f, _| count(f))), &mut token)?; tab(id, |t| t.finder = Some(f.clone())); f } };
     app(|a| a.found = (0, 0)); if term.is_empty() { redraw(); return f.Stop(); } let o = env.cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?; o.SetFindTerm(&HSTRING::from(term))?; o.SetSuppressDefaultFindDialog(true)?; o.SetShouldHighlightAllMatches(true)?; f.Start(&o, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))))
 } })(); }
@@ -292,7 +293,7 @@ pub fn run_on(id: u64, site: &str, js: &str, then: impl FnOnce(String) + 'static
 pub fn small_video(id: u64) { if let Some(v) = view(id) {
     let js = "(async()=>{const d=document;if(d.pictureInPictureElement)return void await d.exitPictureInPicture();const s=e=>{const r=e.getBoundingClientRect();return r.width*r.height*(e.paused?1:9)},v=[...d.querySelectorAll('video')].filter(e=>e.readyState).sort((a,b)=>s(b)-s(a))[0];if(!v)return 'none';v.disablePictureInPicture=false;await v.requestPictureInPicture()})().catch(e=>'none')";
     // Pages may only do this right after a click, so it is run as one.
-    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, s| { if s.contains("\"none\"") { crate::later(crate::Later::Do(Box::new(|| panel::tip("No video to show here", true)))); } Ok(()) }));
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, s| { let _w = crate::of_tab(id); if s.contains("\"none\"") { crate::later(crate::Later::Do(Box::new(|| panel::tip("No video to show here", true)))); } Ok(()) }));
     unsafe { let _ = v.web.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &HSTRING::from(format!("{{\"expression\":{},\"userGesture\":true,\"awaitPromise\":true,\"returnByValue\":true}}", quote(js))), &done); }
 } }
 pub fn quote(s: &str) -> String { let mut o = String::from("\""); for u in s.encode_utf16() { o += &format!("\\u{u:04x}"); } o + "\"" }
@@ -347,12 +348,12 @@ pub fn rest(hidden: bool) {
     }
 }
 fn sleep(id: u64, at: Option<(i32, i32, String)>) {
-    let shown = app(|a| a.current().id == id && !a.hidden); if shown { return; } // looked at again in the meantime
+    let _w = crate::of_tab(id);    let shown = app(|a| a.current().id == id && !a.hidden); if shown { return; } // looked at again in the meantime
     let v = tab(id, |t| { if let Some((x, y, storage)) = at { t.place = Some(crate::Place { url: t.url.clone(), x, y, storage }); } t.trail.slept = true; t.back = false; t.loading = false; t.view.take() }).flatten();
     if let Some(v) = v { unsafe { let _ = v.ctl.Close(); } }
     quit_if_unused(); redraw();
 }
-pub fn quit_if_unused() { if SPARE.with(|s| { let s = s.borrow(); s.0 || s.1.is_some() }) { return; } let _gone = app(|a: &mut App| if a.tabs.iter().all(|t| t.view.is_none() && !t.waking) { a.env.take() } else { None }); }
+pub fn quit_if_unused() { if SPARE.with(|s| { let s = s.borrow(); s.0 || s.1.is_some() }) { return; } let _gone = app(|a: &mut App| if a.all().all(|t| t.view.is_none() && !t.waking) { a.env.take() } else { None }); }
 
 // ---- zoom, kept for each site ----
 fn zoom_of(url: &str) -> f64 { app(|a| a.zoom.get(&panel::host(url)).copied().unwrap_or(1.0)) }
@@ -362,7 +363,7 @@ fn fit(id: u64) { if let (Some(v), Some(url)) = (view(id), tab(id, |t| t.url.clo
 fn zoomed(id: u64, z: f64) { if let Some(url) = tab(id, |t| t.url.clone()) { if !same(z, zoom_of(&url)) { zoom(&url, z); } } }
 fn zoom(url: &str, z: f64) {
     let host = panel::host(url); let text = app(|a| { if same(z, 1.0) { a.zoom.remove(&host); } else { a.zoom.insert(host.clone(), z); } (!a.private).then(|| a.zoom.iter().map(|(h, z)| format!("{h}\t{z:.3}\n")).collect::<String>()) });
-    if let Some(t) = text { store::replace("zoom.txt", &t); } for id in app(|a| a.tabs.iter().filter(|t| t.view.is_some() && panel::host(&t.url) == host).map(|t| t.id).collect::<Vec<_>>()) { fit(id); }
+    if let Some(t) = text { store::replace("zoom.txt", &t); } for id in app(|a| a.all().filter(|t| t.view.is_some() && panel::host(&t.url) == host).map(|t| t.id).collect::<Vec<_>>()) { fit(id); }
 }
 pub fn zoom_back(id: u64) { if let Some(url) = tab(id, |t| t.url.clone()) { zoom(&url, 1.0); } }
 pub fn zooms(text: &str) -> std::collections::HashMap<String, f64> { text.lines().filter_map(|l| { let (h, z) = l.split_once('\t')?; Some((h.to_string(), z.parse().ok().filter(|z| (0.2..=5.0).contains(z))?)) }).collect() }
@@ -371,7 +372,7 @@ pub fn zooms(text: &str) -> std::collections::HashMap<String, f64> { text.lines(
 fn let_go() { app(|a| a.adding = 0); for (v, url) in app(|a| std::mem::take(&mut a.held)) { load(&v, &url); } }
 /// Takes in add-ons that arrived while the engine runs. Without an engine the next start does it.
 pub fn take_in() {
-    let Some(v) = app(|a| a.tabs.iter().find_map(|t| t.view.clone())) else { return };
+    let Some(v) = app(|a| a.all().find_map(|t| t.view.clone())) else { return };
     if let Ok(p) = unsafe { v.web.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()) }.and_then(|p| p.cast::<ICoreWebView2Profile7>()) { app(|a| a.extended = false); extensions(&p); }
 }
 /// Adds what lies unpacked in the "extensions" folder and is not in the profile yet.

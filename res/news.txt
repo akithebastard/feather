@@ -1,3 +1,5 @@
+1.0.6
+	The patch notes scroll smoothly.
 1.0.5
 	Light YouTube: suggestions, Show more and everything else stay clickable after the comments load.
 	Light YouTube: like and dislike comments with their own buttons, no menu in between.

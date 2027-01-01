@@ -3,7 +3,7 @@ use crate::*;
 use windows::Win32::Graphics::Gdi::*;
 
 pub struct Menu { hwnd: HWND, items: Vec<(usize, String)>, pick: Option<usize>, done: Option<usize>, front: HWND }
-pub struct Card { hwnd: HWND, title: String, say: String, boxes: Vec<(String, HWND)>, buttons: Vec<String>, at: usize, ring: bool, hot: Option<usize>, done: Option<usize>, side: bool, /** The big box with the patch notes, and how far it is rolled. */ roll: Option<i32> }
+pub struct Card { hwnd: HWND, title: String, say: String, boxes: Vec<(String, HWND)>, buttons: Vec<String>, at: usize, ring: bool, hot: Option<usize>, done: Option<usize>, side: bool, /** The big box with the patch notes, and how far it is rolled. */ roll: Option<i32>, /** Where it is gliding to, and since when. */ to: i32, glide: Option<std::time::Instant> }
 
 /// Handles messages until `done`; false when the program is ending.
 pub fn pump(done: impl Fn() -> bool) -> bool { unsafe {
@@ -86,7 +86,7 @@ fn open(title: &str, say: &str, boxes: &[(&str, &str, bool)], buttons: &[&str], 
     let h = make(w!("FeatherCard"), &format!("{title}\n{say}\n{}", buttons.join(" | ")), px(WIDE), px(20 + 28 + 14 + 36 + 20) + tall + px(68) * boxes.len() as i32 + if boxes.is_empty() { 0 } else { px(10) })?; soften(h); let me: Option<HINSTANCE> = GetModuleHandleW(None).ok().map(Into::into);
     let edits = boxes.iter().enumerate().filter_map(|(i, (name, v, secret))| { let e = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), &HSTRING::from(*v), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | if *secret { ES_PASSWORD as u32 } else { 0 }), px(36), px(90) + tall + px(68) * i as i32, px(WIDE - 72), px(22), Some(h), None, me, None).ok()?;
         SendMessageW(e, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1))); if *secret { SendMessageW(e, EM_SETPASSWORDCHAR, Some(WPARAM(0x2022)), None); } Some((name.to_string(), e)) }).collect::<Vec<_>>();
-    let first = edits.first().map(|e| e.1); let n = edits.len(); app(|a| a.cards.push(Card { hwnd: h, title: title.into(), say: say.into(), boxes: edits, buttons: buttons.iter().map(|b| b.to_string()).collect(), at: if side { n } else { 0 }, ring: false, hot: None, done: None, side, roll }));
+    let first = edits.first().map(|e| e.1); let n = edits.len(); app(|a| a.cards.push(Card { hwnd: h, title: title.into(), say: say.into(), boxes: edits, buttons: buttons.iter().map(|b| b.to_string()).collect(), at: if side { n } else { 0 }, ring: false, hot: None, done: None, side, roll, to: 0, glide: None }));
     place_cards(); let _ = ShowWindow(h, SW_SHOWNOACTIVATE); if !side && GetForegroundWindow() == owner { let _ = SetForegroundWindow(h); if let Some(e) = first { let _ = SetFocus(Some(e)); SendMessageW(e, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))); } else { let _ = SetFocus(Some(h)); } }
     let alive = pump(|| app(|a| a.cards.iter().all(|c| c.hwnd != h || c.done.is_some()))); let c = app(|a| a.cards.iter().position(|c| c.hwnd == h).map(|i| a.cards.remove(i)))?; let said = c.boxes.iter().map(|b| typed(b.1)).collect(); let _ = DestroyWindow(h);
     c.done.filter(|d| alive && *d < c.buttons.len()).map(|d| (d, said))
@@ -105,6 +105,10 @@ fn card_key(from: HWND, key: u32) -> bool { unsafe {
             VK_TAB => { let all = n + c.buttons.len(); c.at = (c.at + if back { all - 1 } else { 1 }) % all; c.ring = true; return Some(Some(c.boxes.get(c.at).map_or(h, |b| b.1))); } _ => return None } Some(None) }) else { return false };
     if let Some(e) = next { let _ = SetFocus(Some(e)); let _ = InvalidateRect(Some(h), None, false); } true
 } }
+const WM_GLIDE: u32 = WM_APP + 9;
+/// The next place on the way from `at` to `to`: fast first, then slower, and always at least a pixel.
+fn glide(at: i32, to: i32, secs: f32) -> i32 { let left = to - at; let step = (left as f32 * (1.0 - (-secs / 0.07).exp())).round() as i32; at + if step == 0 { left.signum() } else { step } }
+#[cfg(test)] #[test] fn glides() { for (from, to) in [(0, 100), (100, 0), (5, 5)] { let (mut at, mut n) = (from, 0); while at != to { let next = glide(at, to, 1.0 / 75.0); assert!((to - next).abs() < (to - at).abs()); at = next; n += 1; } assert!(n < 40); } }
 unsafe extern "system" fn card_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); let hit = |l: LPARAM| { let (x, y) = (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32); app(|a| { let c = a.cards.iter().find(|c| c.hwnd == h)?; (0..c.buttons.len()).find(|i| inside(&card_button(a, c, *i, &r), x, y)) }) };
     match m {
@@ -112,7 +116,14 @@ unsafe extern "system" fn card_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSELEAVE => { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.hot = None }); let _ = InvalidateRect(Some(h), None, false); }
         WM_LBUTTONUP => if let Some(i) = hit(l) { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.done = Some(i) }); },
         WM_ERASEBKGND => return LRESULT(1),
-        WM_MOUSEWHEEL => { let d = GetDC(None); let by = (w.0 >> 16) as i16 as i32 * px(60) / 120; app(|a| if let Some((i, at)) = a.cards.iter().enumerate().find(|c| c.1.hwnd == h).and_then(|(i, c)| c.roll.map(|n| (i, (n - by).clamp(0, notes_view(a, d, &c.say, &r).1)))) { a.cards[i].roll = Some(at); }); ReleaseDC(None, d); let _ = InvalidateRect(Some(h), None, false); }
+        WM_MOUSEWHEEL => { let d = GetDC(None); let by = (w.0 >> 16) as i16 as i32 * px(100) / 120;
+            let start = app(|a| { let Some((i, to)) = a.cards.iter().position(|c| c.hwnd == h && c.roll.is_some()).map(|i| (i, (a.cards[i].to - by).clamp(0, notes_view(a, d, &a.cards[i].say, &r).1))) else { return false }; let c = &mut a.cards[i]; c.to = to; c.glide.replace(c.glide.unwrap_or_else(std::time::Instant::now)).is_none() });
+            ReleaseDC(None, d); if start { let _ = PostMessageW(Some(h), WM_GLIDE, WPARAM(0), LPARAM(0)); } }
+        // One step for each picture the screen shows, until the notes are where the wheel sent them.
+        WM_GLIDE => {
+            let mut m = MSG::default(); while PeekMessageW(&mut m, Some(h), WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE).as_bool() { DispatchMessageW(&m); }
+            let on = app(|a| { let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) else { return false }; let (Some(at), Some(t)) = (c.roll, c.glide) else { return false }; let next = glide(at, c.to, t.elapsed().as_secs_f32()); c.roll = Some(next); c.glide = (next != c.to).then(std::time::Instant::now); c.glide.is_some() });
+            let _ = InvalidateRect(Some(h), None, false); let _ = UpdateWindow(h); if on { let _ = DwmFlush(); let _ = PostMessageW(Some(h), WM_GLIDE, WPARAM(0), LPARAM(0)); } }
         WM_CTLCOLOREDIT => { let k = app(|a| a.look); let d = HDC(w.0 as _); SetTextColor(d, k.ink); SetBkColor(d, k.back); SetDCBrushColor(d, k.back); return LRESULT(GetStockObject(DC_BRUSH).0 as isize); }
         WM_CLOSE => { app(|a| if let Some(c) = a.cards.iter_mut().find(|c| c.hwnd == h) { c.done = Some(usize::MAX) }); }
         WM_PAINT => draw(h, |a, cv, r| { let Some(c) = a.cards.iter().find(|c| c.hwnd == h) else { return }; let k = a.look; let d = cv.dc;

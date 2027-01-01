@@ -40,7 +40,7 @@ if (location.hostname === 'm.youtube.com' && self === top) (() => {
     .wr-watch ytm-engagement-panel:has(.engagement-panel-comments-section){position:absolute!important;top:var(--wr-y)!important;left:16px!important;right:auto!important;bottom:auto!important;width:calc(var(--main) + 8px)!important;height:auto!important;max-height:none!important;transform:none!important;z-index:1!important;background:none!important}
     .wr-watch .engagement-panel-comments-section,.wr-watch .engagement-panel-comments-section :is(.engagement-panel-section-list-background,.engagement-panel-container,.engagement-panel-content-wrapper){position:static!important;width:auto!important;height:auto!important;max-height:none!important;overflow:visible!important;transform:none!important;background:none!important;box-shadow:none!important}
     .wr-watch .engagement-panel-comments-section .engagement-panel-section-list-header{position:static!important;background:none!important;border:0!important}.wr-watch .engagement-panel-comments-section .engagement-panel-section-list-header>:last-child:has(button){display:none!important}
-    .wr-quiet :is(#menu,#dialog-container){opacity:0!important;pointer-events:none!important}.wr-quiet body{position:static!important;overflow:visible!important}
+    .wr-quiet :is(#menu,#dialog-container,#dialog-container dialog){position:fixed!important;top:0!important;opacity:0!important;pointer-events:none!important}.wr-quiet body{position:static!important;overflow:visible!important}
     .wr-watch .YtmCommentRendererContent{cursor:default;user-select:text}
     .wr-watch .YtmCommentRendererIcons{width:auto!important;min-width:20px;height:32px!important;padding:0 8px;border-radius:16px;cursor:pointer}.wr-watch .YtmCommentRendererIcons:first-child{margin-left:-8px}.wr-watch .YtmCommentRendererIcons:hover{background:rgba(128,128,128,.25)}
     .wr-watch .wr-more{display:flex;align-items:center;gap:6px;height:36px;margin:0 0 4px 48px;padding:0 14px 0 10px;border:0;border-radius:18px;background:none;color:#065fd4;font:500 14px Roboto,sans-serif;cursor:pointer}.wr-dark .wr-more{color:#3ea6ff}.wr-more:hover{background:rgba(62,166,255,.2)}
@@ -77,15 +77,17 @@ if (location.hostname === 'm.youtube.com' && self === top) (() => {
   const place = () => { if (desc?.isConnected) document.documentElement.style.setProperty('--wr-y', Math.round(desc.getBoundingClientRect().bottom - document.body.getBoundingClientRect().top + 12) + 'px'); };
   // YouTube's own comment menu does the work (sign-in, sending, errors), unseen; whatever it does not offer as expected opens it as usual.
   const wait = async (find, ms) => { for (const end = Date.now() + ms; ;) { const got = find(); if (got || Date.now() > end) return got; await new Promise(f => setTimeout(f, 30)); } };
-  const quiet = on => document.documentElement.classList.toggle('wr-quiet', on); let busy = false, native = false;
+  const quiet = on => document.documentElement.classList.toggle('wr-quiet', on); let busy = false, native = false, held = -1;
+  // Meanwhile YouTube scrolls to 0 (the page is pinned then, but not here) and moves the focus: both would flash the video.
+  addEventListener('scroll', () => { if (held >= 0 && Math.abs(scrollY - held) > 1) document.scrollingElement.scrollTop = held; });
   const itemsOf = box => box.closest('ytm-comment-renderer')?.data?.actionMenu?.menuRenderer?.items || [];
   const find = (items, key) => items.flatMap((item, i) => { const t = JSON.stringify(item); return t.includes(key) && !t.includes('confirmDialog') ? [i] : []; });
   async function choose(box, at, then) {
-    if (busy) return false; busy = true; quiet(true); let ok = false;
+    if (busy) return false; busy = true; held = scrollY; quiet(true); const scroll = window.scrollTo; window.scrollTo = () => {}; let ok = false;
     try {
       native = true; box.click(); native = false; const all = () => document.querySelectorAll('#menu .menu-item-button');
       if (await wait(() => all().length > at, 1500)) { all()[at].click(); ok = !!await wait(() => !$('#menu .menu-item-button'), 1500); if (ok && then) ok = await then(); }
-    } finally { native = busy = false; quiet(false); } return ok;
+    } finally { native = false; await wait(() => !document.body.style.top, 300); window.scrollTo = scroll; quiet(false); await new Promise(f => setTimeout(f, 60)); held = -1; busy = false; } return ok;
   }
   function reply(box, at) {
     const comment = box.closest('ytm-comment-renderer'), old = $('#wr-reply'), same = old?.previousElementSibling === comment; old?.remove(); if (same) return;

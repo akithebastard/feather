@@ -8,10 +8,10 @@ const WIDE: i32 = 444; const TOP: i32 = 7; const ROW: i32 = 66; const END: i32 =
 fn size(n: i64) -> String { let (mut x, mut u) = (n.max(0) as f64, 0); while x >= 1000.0 && u < 4 { x /= 1024.0; u += 1; } format!("{x:.*} {}", (u > 1 && x < 100.0) as usize, ["B", "KB", "MB", "GB", "TB"][u]) }
 /// How long the rest takes. Below a kilobyte a second it stands still, and no time would be true.
 fn left(rest: i64, speed: f64) -> Option<String> { if rest <= 0 || speed < 1024.0 { return None; } let t = (rest as f64 / speed).ceil() as i64; Some(if t >= 5400 { format!("{} h", (t + 1800) / 3600) } else if t > 90 { format!("{} min", (t + 30) / 60) } else { format!("{t} s") }) }
-fn status(d: &Down) -> String {
+pub fn status(d: &Down) -> String {
     let got = if d.all > 0 { format!("{} of {}", size(d.size), size(d.all)) } else { size(d.size) };
     match d.state {
-        0 if d.full() && d.end > 0 => "Unknown file. Click to keep or delete it".into(), 0 if d.full() => format!("{}  ·  checking if it is safe", size(d.size)),
+        0 if d.full() && d.end > 1 => "Unknown file. Click to keep or delete it".into(), 0 if d.full() => format!("{}  ·  checking if it is safe", size(d.size)),
         0 => { let mut s = got; if d.speed > 0.0 { s += &format!("  ·  {}/s", size(d.speed as i64)); if let Some(t) = left(d.all - d.size, d.speed) { s += &format!("  ·  {t} left"); } } s }
         1 if std::path::Path::new(&d.path).exists() => format!("Done {}", clock(d.end)), 1 => "Moved or deleted".into(), 3 => "Cancelled".into(), 4 => format!("Paused  ·  {got}"), 5 => "Cut off  ·  goes on by itself".into(), _ => "Did not finish".into() }
 }

@@ -32,11 +32,11 @@ const hi = $('.hi')[0]; if (hi) {
 }
 // Downloads: asks how the running ones are doing.
 const size = n => { n = +n; if (!(n > 0)) return ''; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (n >= 1000 && i < 4) { n /= 1024; i++; } return n.toFixed(i > 1 && n < 100 ? 1 : 0) + ' ' + u[i]; };
-$('[data-size]').forEach(e => e.textContent = size(e.dataset.size)); const before = {};
-if (document.getElementById('downs')) setInterval(() => say('dl-ask'), 700);
-function downloads(text) { let again = false; for (const l of text.split('\n').filter(Boolean)) { const [id, got, all, state] = l.split('\t'), r = $(`.r[data-id="${id}"]`)[0]; if (!r || r.dataset.state !== state) { again = true; continue; } if (state !== '0') continue;
-  const now = performance.now(), b = before[id], speed = b && now > b[1] ? (got - b[0]) / (now - b[1]) * 1000 : 0; before[id] = [+got, now]; r.querySelector('.bar i').style.width = +all > 0 ? got / all * 100 + '%' : '30%';
-  r.querySelector('.s').textContent = [size(got) + (+all > 0 ? ' of ' + size(all) : ''), speed > 0 && size(speed) + '/s', speed > 0 && +all > 0 && (s => s > 90 ? Math.round(s / 60) + ' min left' : Math.ceil(s) + ' s left')((all - got) / speed)].filter(Boolean).join('  ·  '); } if (again) say('go', 'web:downloads'); }
+$('[data-size]').forEach(e => e.textContent = size(e.dataset.size));
+if (document.getElementById('downs')) setInterval(() => say('dl-ask'), 700); let left = false; // one new page at a time: a second one cuts off the first
+function downloads(text) { let again = false; for (const l of text.split('\n').filter(Boolean)) { const [id, got, all, state, speed] = l.split('\t'), r = $(`.r[data-id="${id}"]`)[0]; if (!r || r.dataset.state !== state) { again = true; continue; } if (state !== '0') continue;
+  r.querySelector('.bar i').style.width = +all > 0 ? got / all * 100 + '%' : '30%';
+  r.querySelector('.s').textContent = [size(got) + (+all > 0 ? ' of ' + size(all) : ''), (size(speed) || '0 B') + '/s', speed > 1023 && +all > 0 && (s => s > 90 ? Math.round(s / 60) + ' min left' : Math.ceil(s) + ' s left')((all - got) / speed)].filter(Boolean).join('  ·  '); } if (again && !left) { left = true; say('go', 'web:downloads'); } }
 // Passwords.
 const form = document.getElementById('login'); if (form) {
   const [site, user, pass] = $('input', form), edit = (id, s, u, p) => { form.dataset.id = id; site.value = s; user.value = u; pass.value = p; pass.type = 'password'; form.hidden = false; (s ? user : site).focus(); scrollTo(0, 0); };

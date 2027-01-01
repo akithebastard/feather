@@ -40,7 +40,7 @@ impl Tab {
     pub fn home(&self) -> bool { self.url == HOME && !self.site }
 }
 pub struct Down { pub id: u64, pub path: String, pub url: String, pub size: i64, /** 0 running, 1 done, 2 failed, 3 cancelled, 4 paused, 5 goes on by itself soon. */ pub state: u8, op: Option<ICoreWebView2DownloadOperation>, tab: u64, tries: u32, /** Whole size, bytes a second, and what that was measured from. */ all: i64, speed: f64, was: i64, at: Instant, /** How far it was at the last cut. */ cut: i64, /** Which of the engine's objects for it this is. */ turn: u32, /** The ones before it: letting go of them early silences the new one. */ past: Vec<ICoreWebView2DownloadOperation>, /** When it was done, in Windows' own count; 0 = not known. */ end: u64 }
-impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) -> bool { [0, 4, 5].contains(&self.state) && self.op.is_some() } /** All here; the engine still checks it, or (`end` is 1 then) waits for a yes to a file it does not know. */ pub fn full(&self) -> bool { self.state == 0 && self.all > 0 && self.size >= self.all } }
+impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) -> bool { [0, 4, 5].contains(&self.state) && self.op.is_some() } /** All here; the engine still checks it, or (`end` is 2 then) waits for a yes to a file it does not know. */ pub fn full(&self) -> bool { self.state == 0 && self.all > 0 && self.size >= self.all } /** `state` for the Downloads page, where these two look different: 7 checked, 8 waiting for a yes. */ pub fn look(&self) -> u8 { if !self.full() { self.state } else if self.end > 1 { 8 } else { 7 } } }
 /// Work that must not run inside an engine callback.
 pub enum Later { Close(u64), Crashed(u64), Lost, Set(u64, String), Do(Box<dyn FnOnce()>) }
 
@@ -55,7 +55,7 @@ pub struct App {
     hot: Hit, drag: Option<usize>, scroll: i32, later: Vec<(HWND, Later)>, full: Option<(WINDOWPLACEMENT, WINDOW_STYLE)>, starred: bool,
     font: HFONT, icons: HFONT, small: HFONT, small_icons: HFONT, /** Name and details in the list of downloads. */ row: HFONT, note: HFONT, box_brush: HBRUSH, pub look: Look, hints: Vec<(String, String)>, roll: i32, pick: Option<usize>, past: Vec<(store::Page, u32)>, trimmed: bool,
     pub private: bool, pub prefs: settings::Prefs, pub key: String, pub sent: Option<(String, Instant)>, high: i32, big: HFONT, mid: HFONT, glass: HFONT, head: HFONT,
-    pub menu: Option<panel::Menu>, pub cards: Vec<panel::Card>, pub offer: Option<panel::Offer>, pub tip: String, pub tipper: HWND, pub said: Option<Instant>, pub sites: HashMap<String, Option<icon::Icon>>, pub downs: Vec<Down>, skip: bool,
+    pub menu: Option<panel::Menu>, pub cards: Vec<panel::Card>, pub offer: Option<panel::Offer>, pub tip: String, pub tipper: HWND, pub said: Option<Instant>, pub sites: HashMap<String, Option<icon::Icon>>, pub downs: Vec<Down>, /** Pages of closed tabs, unseen: a download ends with the page it came from, and nobody is told. */ pub loads: Vec<(u64, View)>, skip: bool,
     finding: bool, term: String, pub found: (i32, i32), proven: Option<Instant>, wish: Option<Box<dyn FnOnce()>>, clip: Option<(Instant, u32)>, soon: Vec<(Instant, HWND, Box<dyn FnOnce()>)>, paper: Option<(i32, i32, Vec<u8>)>, sizing: bool, veil: Option<Veil>, shut: bool, again: Option<Again>, fresh: Option<String>,
 }
 impl App { pub fn current(&self) -> &Tab { &self.tabs[self.at] } /** The start page is showing. */ pub fn home(&self) -> bool { self.current().home() } fn broken(&self) -> bool { self.current().broken.is_some() }
@@ -113,7 +113,7 @@ pub fn new_tab(url: &str, after: Option<u64>, show: bool, opener: Option<Opener>
 struct Veil { view: View, to: u64, close: bool, shot: std::rc::Rc<std::cell::Cell<bool>> }
 /// While its picture is still being taken the page keeps one row of the window; unseen pages cannot be pictured.
 fn lift(v: Veil) {
-    if v.close { unsafe { let _ = v.view.ctl.Close(); } engine::quit_if_unused(); return; }
+    if v.close { shut(&v.view); engine::quit_if_unused(); return; }
     if app(|a| a.current().view.as_ref().is_some_and(|n| n.ctl == v.view.ctl)) { return; }
     if v.shot.get() { let mut r = RECT::default(); unsafe { let _ = GetClientRect(app(|a| a.hwnd), &mut r); let _ = v.view.ctl.SetBounds(RECT { left: 0, top: r.bottom - 1, right: r.right, bottom: r.bottom * 2 - 1 - px(TABS + BAR) }); } } else { show(&v.view, false); }
 }
@@ -151,11 +151,16 @@ fn cover(id: u64) {
 pub fn uncover(id: u64, wait: u32) { let _w = of_tab(id); if photo::covers(id) { later_in(wait, move || photo::hide(Some(id))); } }
 /// Pictures the page before the window goes away, so it is there at once when it comes back.
 fn pictured(then: impl FnOnce() + 'static) { match app(|a| { let t = a.current(); t.view.clone().filter(|_| !a.hidden && !t.home() && t.broken.is_none()).map(|v| (v, t.url.clone())) }) { Some((v, url)) => photo::take(&v, &url, then), None => then() } }
+/// Ends the page of a closed tab, or only hides it while it still downloads.
+fn shut(v: &View) { if app(|a| a.loads.iter().any(|h| h.1.ctl == v.ctl)) { show(v, false); } else { unsafe { let _ = v.ctl.Close(); } } }
+/// Ends the hidden pages whose downloads are over.
+fn free_loads() { let over = app(|a| { let busy: Vec<u64> = a.downs.iter().filter(|d| d.open()).map(|d| d.tab).collect(); a.loads.extract_if(.., |h| !busy.contains(&h.0)).collect::<Vec<_>>() }); if over.is_empty() { return; } for (_, v) in &over { unsafe { let _ = v.ctl.Close(); } } engine::quit_if_unused(); }
 fn close(i: usize) {
     let Some((t, last, was)) = app(|a| { if i >= a.tabs.len() { return None; } let was = a.at == i; let last = a.tabs.len() == 1; if last { return Some((None, true, was)); }
         let t = a.tabs.remove(i); if t.url != HOME && t.url != WELCOME { a.closed.push((t.url.clone(), t.title.clone())); if a.closed.len() > 30 { a.closed.remove(0); } } if a.at > i || a.at >= a.tabs.len() { a.at -= 1; } a.dirty = true; Some((Some(t), false, was)) }) else { return };
     if last { unsafe { let _ = PostMessageW(Some(app(|a| a.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)); } return; }
-    let gone = t.and_then(|t| t.view); if was { fullscreen(false); let at = app(|a| a.at); select_from(at, gone); } else if let Some(v) = gone { unsafe { let _ = v.ctl.Close(); } }
+    if let Some((id, v)) = t.as_ref().and_then(|t| Some((t.id, t.view.clone()?))) { app(|a| if a.downs.iter().any(|d| d.open() && d.tab == id) { a.loads.push((id, v)); }); }
+    let gone = t.and_then(|t| t.view); if was { fullscreen(false); let at = app(|a| a.at); select_from(at, gone); } else if let Some(v) = gone { shut(&v); }
     engine::quit_if_unused(); photo::tidy(false); redraw();
 }
 fn reopen() { if let Some((u, _)) = app(|a| a.closed.pop()) { new_tab(&u, None, true, None); } }
@@ -451,13 +456,13 @@ pub fn down_state(id: u64, state: u8, size: i64) { later(Later::Do(Box::new(move
         let state = match state { 5 | 6 if d.state == 3 => 3, 6 if d.tries >= 5 => 4, 5 | 6 => 5, s => s }; if !(d.state == 3 && state != 1) { d.state = state; } if d.state == 5 { d.tries += 1; } if d.state == 1 { d.end = bubble::now(); }
         if !d.open() { d.op = None; d.past.clear(); } (d.path.clone(), d.state, d.tries) })) else { return };
     if state != 0 { let t = app(|a| a.downs.iter().find(|d| d.id == id).map_or(0, |d| d.tab)); engine::ask_keep(t, false); }
-    save_downs(); each(redraw); if state == 1 || state == 2 || (state == 5 && tries == 1) { bubble::show(true); } else { bubble::refresh(); }
+    free_loads(); save_downs(); each(redraw); if state == 1 || state == 2 || (state == 5 && tries == 1) { bubble::show(true); } else { bubble::refresh(); }
     // Over a video in full screen only a line of text.
     if app(|a| a.full.is_some()) && state == 1 { panel::tip(&format!("Downloaded {}", name_of(&path)), true); }
     match state { 5 => { later_in(wait(tries) * 1000, move || go_on(id)); } _ => {} }
 }))); }
 /// The last byte is in. Checking a big file takes seconds; one that is still not done after that waits for an answer.
-pub fn down_full(id: u64, all: i64) { later(Later::Do(Box::new(move || { if app(|a| a.downs.iter_mut().find(|d| d.id == id && !d.full()).map(|d| { d.size = all; d.all = all; d.full() })) == Some(true) { later_in(12_000, move || if app(|a| a.downs.iter_mut().find(|d| d.id == id && d.full()).map(|d| d.end = 1)).is_some() { bubble::show(false); }); } }))); }
+pub fn down_full(id: u64, all: i64) { later(Later::Do(Box::new(move || { if app(|a| a.downs.iter_mut().find(|d| d.id == id && d.state == 0 && d.end == 0).map(|d| { d.size = all; d.all = all; d.end = 1; })).is_some() { later_in(12_000, move || if app(|a| a.downs.iter_mut().find(|d| d.id == id && d.full()).map(|d| d.end = 2)).is_some() { bubble::show(false); }); } }))); }
 fn wait(tries: u32) -> u32 { [2, 5, 10, 20, 40, 60][tries.clamp(1, 6) as usize - 1] }
 fn go_on(id: u64) { if let Some(o) = app(|a| a.downs.iter().find(|d| d.id == id && d.state == 5).and_then(|d| Some((d.op.clone()?, d.size)))) { if unsafe { o.0.Resume() }.is_err() { down_state(id, 6, o.1); } } }
 fn down_do(what: &str, id: u64) {
@@ -465,8 +470,10 @@ fn down_do(what: &str, id: u64) {
     unsafe { match what {
         "dl-open" => if std::path::Path::new(&path).exists() { open(&HSTRING::from(&path), PCWSTR::null()) }, "dl-show" => { let p = HSTRING::from(format!("/select,\"{path}\"")); open(&HSTRING::from("explorer.exe"), PCWSTR(p.as_ptr())) }
         "dl-stop" => { set(3); if let Some(o) = op { let _ = o.Cancel(); } app(|a| if let Some(d) = a.downs.iter_mut().find(|d| d.id == id) { d.op = None; }); } "dl-pause" => if let Some(o) = op { if o.Pause().is_ok() { set(4) } }, "dl-go" => if let Some(o) = op { if o.Resume().is_ok() { set(0) } },
-        "dl-keep" => { let t = app(|a| a.downs.iter().find(|d| d.id == id).map_or(0, |d| d.tab)); let _w = of_tab(t); if let Some(i) = app(|a| a.tabs.iter().position(|x| x.id == t)) { select(i); } later_in(300, move || engine::ask_keep(t, true)); } // the box only shows over its own tab
-        "dl-again" => { app(|a| a.downs.retain(|d| d.id != id)); go_quiet(&url); } _ => { app(|a| a.downs.retain(|d| d.id != id || d.open())); } } } save_downs(); redraw();
+        "dl-keep" => { let t = app(|a| a.downs.iter().find(|d| d.id == id).map_or(0, |d| d.tab));
+            if let Some(v) = app(|a| a.loads.iter().position(|h| h.0 == t).map(|i| a.loads.remove(i).1)) { let h = app(|a| a.hwnd); let _ = v.ctl.SetParentWindow(h); let url = url.clone(); app(|a| a.tabs.push(Tab { view: Some(v), ..Tab::new(t, &url, "", false) })); } // its closed tab comes back
+            let _w = of_tab(t); if let Some(i) = app(|a| a.tabs.iter().position(|x| x.id == t)) { select(i); } later_in(300, move || engine::ask_keep(t, true)); } // the box only shows over its own tab
+        "dl-again" => { app(|a| a.downs.retain(|d| d.id != id)); go_quiet(&url); } _ => { app(|a| a.downs.retain(|d| d.id != id || d.open())); } } } free_loads(); save_downs(); redraw();
 }
 /// Fetches a file again without leaving the list.
 fn go_quiet(url: &str) { if url.starts_with("http") { new_tab(url, None, true, None); } }
@@ -594,7 +601,7 @@ fn set(id: u64, what: &str) {
         "google" => { new_tab("https://passwords.google.com/options", None, true, None); } "passwords" => import_passwords(), "passwords-out" => guarded(Box::new(export_passwords)), "go" if v.starts_with("web:") => engine::go(id, v), "clear" => clear_data(), "default" => default_browser(), "folder" => unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(store::home().as_path()), None, None, SW_SHOW); },
         "h-del" => store::forget(v), "h-clear" => if ask("Clear history?", "Forgets every page you visited. Logins, bookmarks and passwords stay.", "Clear", "Cancel") { store::clear_history(); engine::go(id, "web:history"); }, "b-del" => { if store::bookmarks().iter().any(|b| b.url == v) { store::toggle_bookmark(v, ""); } }
         "never-del" => store::replace("never.txt", &store::read("never.txt").lines().filter(|l| *l != v).map(|l| format!("{l}\n")).collect::<String>()), "pic" => new_picture(id), "pic-off" => { each(|| app(|a| a.paper = None)); let p = app(|a| { let old = std::mem::take(&mut a.prefs.picture); a.prefs.set("picture", ""); let _ = std::fs::remove_file(store::home().join(old)); a.prefs.clone() }); p.save(); apply(); again_here(id); }
-        "dl-ask" => { let s: String = app(|a| a.downs.iter().map(|d| { let (mut n, mut all) = (0, 0); if let Some(o) = &d.op { unsafe { let _ = o.BytesReceived(&mut n); let _ = o.TotalBytesToReceive(&mut all); } } format!("{}\t{n}\t{all}\t{}\n", d.id, d.state) }).collect()); hand(id, "web:downloads", &format!("dl\x1f{s}")); }
+        "dl-ask" => { bubble::measure(); let s: String = app(|a| a.downs.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\n", d.id, d.size, d.all, d.look(), d.speed as i64)).collect()); hand(id, "web:downloads", &format!("dl\x1f{s}")); }
         "dl-folder" => { let p = app(|a| a.downs.last().map(|d| d.path.clone())).and_then(|p| std::path::Path::new(&p).parent().map(|p| p.to_path_buf())).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Downloads"))); if let Some(p) = p { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(p.as_path()), None, None, SW_SHOW); } } } "dl-clear" => { app(|a| a.downs.retain(Down::open)); save_downs(); engine::go(id, "web:downloads"); }
         k if k.starts_with("dl-") => if let Ok(n) = v.parse() { down_do(k, n) }, k if k.starts_with("pw-") => password(id, k, v),
         "bookmarks" => if let Some(f) = choose(w!("Bookmark file (*.html)\0*.html;*.htm\0")) { let n = store::add_bookmarks(import::bookmark_file(&String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()))); tell(&format!("{n} new bookmarks added.")); },
@@ -686,7 +693,7 @@ fn run_later() {
         Later::Close(id) => { if let Some(i) = app(|a| a.tabs.iter().position(|t| t.id == id)) { close(i); } }
         Later::Set(id, what) => set(id, &what),
         Later::Crashed(id) => { if let Some(v) = engine::view(id) { unsafe { let _ = v.web.Reload(); } } }
-        Later::Lost => { app(|a| for d in a.downs.iter_mut().filter(|d| d.open()) { d.state = 2; d.op = None; }); let gone = app(|a| { let e = a.env.take(); let v: Vec<_> = a.all_mut().map(|t| { t.waking = false; t.trail.slept = true; t.finder = None; t.script.clear(); t.view.take() }).collect(); (e, v) }); drop(gone); each(|| { let (id, off) = app(|a| (a.current().id, a.hidden)); if !off { engine::wake(id); } redraw(); }); }
+        Later::Lost => { app(|a| for d in a.downs.iter_mut().filter(|d| d.open()) { d.state = 2; d.op = None; }); let _loads = app(|a| std::mem::take(&mut a.loads)); let gone = app(|a| { let e = a.env.take(); let v: Vec<_> = a.all_mut().map(|t| { t.waking = false; t.trail.slept = true; t.finder = None; t.script.clear(); t.view.take() }).collect(); (e, v) }); drop(gone); each(|| { let (id, off) = app(|a| (a.current().id, a.hidden)); if !off { engine::wake(id); } redraw(); }); }
     } }
 }
 unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -832,7 +839,7 @@ fn row_at(h: HWND, p: POINT) -> Option<HWND> { unsafe {
 fn leave() { unsafe {
     let (h, torn, last) = app(|a| (a.hwnd, a.torn, a.others.is_empty())); let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
     if !torn && !app(|a| a.private) && GetWindowPlacement(h, &mut p).is_ok() { let r = p.rcNormalPosition; let _ = std::fs::write(store::home().join("window.txt"), format!("{} {} {} {} {}", r.left, r.top, r.right, r.bottom, (p.showCmd == SW_SHOWMAXIMIZED.0 as u32) as u8)); }
-    bubble::hide(); photo::hide(None); engine::drop_spare(0); let gone = app(|a| (a.tabs.iter_mut().filter_map(|t| t.view.take()).collect::<Vec<_>>(), a.veil.take(), if last { a.env.take() } else { None })); for v in gone.0.iter().chain(gone.1.iter().filter(|v| v.close).map(|v| &v.view)) { let _ = v.ctl.Close(); } drop(gone); let _ = DestroyWindow(h); if last { return; }
+    bubble::hide(); photo::hide(None); engine::drop_spare(0); let held = app(|a| (a.others.first().map(|w| w.hwnd), if last { std::mem::take(&mut a.loads) } else { a.loads.clone() })); for (_, v) in &held.1 { let _ = match held.0 { Some(o) => v.ctl.SetParentWindow(o), None => v.ctl.Close() }; } drop(held); let gone = app(|a| (a.tabs.iter_mut().filter_map(|t| t.view.take()).collect::<Vec<_>>(), a.veil.take(), if last { a.env.take() } else { None })); for v in gone.0.iter().chain(gone.1.iter().filter(|v| v.close).map(|v| &v.view)) { let _ = v.ctl.Close(); } drop(gone); let _ = DestroyWindow(h); if last { return; }
     let w = app(|a| { let mut w = a.others.remove(0); swap(a, &mut w); let t: Vec<_> = w.tabs.iter().filter(|t| t.url != HOME && t.url != WELCOME).collect(); if torn { a.closed.extend(t.iter().map(|t| (t.url.clone(), t.title.clone()))); let n = a.closed.len().saturating_sub(30); a.closed.drain(..n); } else { a.kept.extend(t.iter().map(|t| (t.url.clone(), t.title.clone(), t.pin))); } a.dirty = true; a.getting = false; w });
     for f in [w.font, w.icons, w.small, w.small_icons, w.row, w.note, w.big, w.mid, w.glass, w.head] { let _ = DeleteObject(f.into()); } drop(w);
     for _ in 0..app(|a| a.later.len()) { let _ = PostMessageW(Some(app(|a| a.hwnd)), WM_LATER, WPARAM(0), LPARAM(0)); } next_timer(); engine::quit_if_unused(); // what waited for the closed window goes on here
@@ -860,7 +867,7 @@ fn main() -> Result<()> { unsafe {
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bubble::proc), hInstance: me, lpszClassName: w!("FeatherDowns"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
     let (h, edit, list) = frame(PCWSTR(class.as_ptr()))?; let dpi = GetDpiForWindow(h) as i32; DPI.store(dpi, Ordering::Relaxed);
     APP.with(|a| *a.borrow_mut() = Some(App { others: vec![], dpi, nth: 0, torn: false, cover: None, kept: vec![], hwnd: h, edit, list, tabs: vec![], at: 0, next: 0, closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
-        font: HFONT::default(), icons: HFONT::default(), small: HFONT::default(), small_icons: HFONT::default(), row: HFONT::default(), note: HFONT::default(), box_brush: HBRUSH::default(), look: settings::THEMES[0].1, hints: vec![], roll: 0, pick: None, past: vec![], trimmed: false, private, prefs: settings::Prefs::load(), key: addons::random(), sent: None, high: 0, big: HFONT::default(), mid: HFONT::default(), glass: HFONT::default(), head: HFONT::default(), menu: None, cards: vec![], offer: None, tip: String::new(), tipper: HWND::default(), said: None, sites: HashMap::new(), downs: if private { vec![] } else { load_downs() }, skip: false,
+        font: HFONT::default(), icons: HFONT::default(), small: HFONT::default(), small_icons: HFONT::default(), row: HFONT::default(), note: HFONT::default(), box_brush: HBRUSH::default(), look: settings::THEMES[0].1, hints: vec![], roll: 0, pick: None, past: vec![], trimmed: false, private, prefs: settings::Prefs::load(), key: addons::random(), sent: None, high: 0, big: HFONT::default(), mid: HFONT::default(), glass: HFONT::default(), head: HFONT::default(), menu: None, cards: vec![], offer: None, tip: String::new(), tipper: HWND::default(), said: None, sites: HashMap::new(), downs: if private { vec![] } else { load_downs() }, loads: vec![], skip: false,
         finding: false, term: String::new(), found: (0, 0), proven: None, wish: None, clip: None, soon: vec![], paper: None, sizing: false, veil: None, shut: false, again: None, fresh: if private { None } else { addons::ready() } }));
     let _ = SetWindowSubclass(edit, Some(edit_proc), 1, 0);
     if first { app(|a| { a.prefs.setup = 1; a.prefs.save(); }); }

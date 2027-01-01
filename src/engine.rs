@@ -119,7 +119,7 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         if let Some(a) = a.filter(|a| !flag(|p| a.IsSuccess(p))) {
             let mut why = COREWEBVIEW2_WEB_ERROR_STATUS(0); a.WebErrorStatus(&mut why)?; if why == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED { return Ok(()); }
             let mut code = 0; if let Ok(a) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() { let _ = a.HttpStatusCode(&mut code); } // the site did answer, with an error
-            let network = code == 0 && [COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT, COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR].contains(&why);
+            let network = code == 0 && tab(id, |t| t.url.starts_with("web:")) == Some(false) && [COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT, COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR].contains(&why);
             tab(id, |t| t.loading = false); redraw();
             // A link that turned into a download or opened a program ends like this too; that shows a moment later.
             if network { crate::later_in(400, move || { if tab(id, |t| t.away.is_none_or(|x| x.elapsed().as_secs() > 3)) != Some(true) { return; }
@@ -357,7 +357,7 @@ fn sleep(id: u64, at: Option<(i32, i32, String)>) {
     if let Some(v) = v { unsafe { let _ = v.ctl.Close(); } }
     quit_if_unused(); redraw();
 }
-pub fn quit_if_unused() { if SPARE.with(|s| { let s = s.borrow(); s.0 || s.1.is_some() }) { return; } let _gone = app(|a: &mut App| if a.all().all(|t| t.view.is_none() && !t.waking) { a.env.take() } else { None }); }
+pub fn quit_if_unused() { if SPARE.with(|s| { let s = s.borrow(); s.0 || s.1.is_some() }) { return; } let _gone = app(|a: &mut App| if a.loads.is_empty() && a.all().all(|t| t.view.is_none() && !t.waking) { a.env.take() } else { None }); }
 
 // ---- zoom, kept for each site ----
 fn zoom_of(url: &str) -> f64 { app(|a| a.zoom.get(&panel::host(url)).copied().unwrap_or(1.0)) }

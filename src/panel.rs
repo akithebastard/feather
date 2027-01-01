@@ -96,7 +96,7 @@ pub fn place_cards() { unsafe {
     let (o, all) = app(|a| (a.hwnd, a.cards.iter().map(|c| (c.hwnd, c.side, c.roll.is_some())).collect::<Vec<_>>())); if all.is_empty() { return; } let mut r = RECT::default(); let _ = GetClientRect(o, &mut r); let mut p = POINT::default(); let _ = ClientToScreen(o, &mut p);
     for (h, side, big) in all {
         if big { let (w, tall) = (px(568).min(r.right - px(24)), (r.bottom - px(54)).clamp(px(240), px(860))); let _ = SetWindowPos(h, None, p.x + (r.right - w) / 2, p.y + ((r.bottom - tall) / 2).max(px(6)), w, tall, SWP_NOZORDER | SWP_NOACTIVATE); let _ = InvalidateRect(Some(h), None, false); continue; }
-        let x = if side { r.right - px(WIDE + 14) } else { (r.right - px(WIDE)) / 2 }.max(0); let _ = SetWindowPos(h, None, p.x + x, p.y + px(TABS + BAR + 10), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+        let x = if side { r.right - px(WIDE + 14) } else { (r.right - px(WIDE)) / 2 }.max(0); let _ = SetWindowPos(h, None, p.x + x, p.y + app(|a| crate::head(a)) + px(10), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
 } }
 fn card_button(a: &App, c: &Card, i: usize, r: &RECT) -> RECT { if c.roll.is_some() { return RECT { left: r.right / 2 - px(80), top: r.bottom - px(62), right: r.right / 2 + px(80), bottom: r.bottom - px(24) }; } let mut x = r.right - px(22); for k in (i..c.buttons.len()).rev() { let w = width(&c.buttons[k], a.font) + px(32); if k == i { return RECT { left: x - w, top: r.bottom - px(56), right: x, bottom: r.bottom - px(20) }; } x -= w + px(8); } RECT::default() }
 fn card_key(from: HWND, key: u32) -> bool { unsafe {

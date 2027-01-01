@@ -51,13 +51,26 @@ pub fn add_webview() -> std::result::Result<(), String> {
     let r = fetch_webview(&file).and_then(|_| { let _ = hidden(&file).args(["/silent", "/install"]).status(); webview().map(|_| ()).ok_or_else(|| "Microsoft WebView2 could not be installed. Install it from microsoft.com (search for WebView2 Runtime), then try again.".into()) });
     let _ = fs::remove_dir_all(dir); r
 }
+/// Functions of libraries that Windows would also take from the folder the setup lies in, often the downloads folder, before the first line of it runs. Asked for by name, they only come from Windows itself.
+macro_rules! late { ($dll:literal $(fn $n:ident($($a:ident: $t:ty),*) -> $r:ty = $none:expr;)*) => { $(#[allow(non_snake_case)] pub unsafe fn $n($($a: $t),*) -> $r { unsafe {
+    use windows::Win32::System::LibraryLoader::*; let Some(p) = LoadLibraryExW(w!($dll), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok().and_then(|m| GetProcAddress(m, PCSTR(concat!(stringify!($n), "\0").as_ptr()))) else { return $none };
+    std::mem::transmute::<_, unsafe extern "system" fn($($t),*) -> $r>(p)($($a),*)
+} })* } }
+late! { "dwmapi.dll" fn DwmSetWindowAttribute(h: HWND, what: i32, to: *const u32, size: u32) -> i32 = -1; }
+late! { "crypt32.dll" fn CertGetNameStringW(c: *const CERT_CONTEXT, kind: u32, flags: u32, more: *const u8, to: *mut u16, room: u32) -> u32 = 0; }
+late! { "wintrust.dll"
+    fn WinVerifyTrust(h: HWND, how: *mut GUID, d: *mut WINTRUST_DATA) -> i32 = -1;
+    fn WTHelperProvDataFromStateData(h: HANDLE) -> *mut CRYPT_PROVIDER_DATA = std::ptr::null_mut();
+    fn WTHelperGetProvSignerFromChain(d: *mut CRYPT_PROVIDER_DATA, i: u32, counter: BOOL, n: u32) -> *mut CRYPT_PROVIDER_SGNR = std::ptr::null_mut();
+    fn WTHelperGetProvCertFromChain(s: *mut CRYPT_PROVIDER_SGNR, i: u32) -> *mut CRYPT_PROVIDER_CERT = std::ptr::null_mut();
+}
 /// Who signed a program, if Windows trusts the signature.
 fn signer(file: &Path) -> Option<String> { unsafe {
     let name = HSTRING::from(file); let mut f = WINTRUST_FILE_INFO { cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: PCWSTR(name.as_ptr()), ..Default::default() };
     let mut d = WINTRUST_DATA { cbStruct: size_of::<WINTRUST_DATA>() as u32, dwUIChoice: WTD_UI_NONE, fdwRevocationChecks: WTD_REVOKE_NONE, dwUnionChoice: WTD_CHOICE_FILE, dwStateAction: WTD_STATEACTION_VERIFY, ..Default::default() }; d.Anonymous.pFile = &mut f;
-    let mut how = WINTRUST_ACTION_GENERIC_VERIFY_V2; let good = WinVerifyTrust(HWND(-1isize as _), &mut how, &mut d as *mut _ as _) == 0;
-    let who = if good { let p = WTHelperProvDataFromStateData(d.hWVTStateData); let s = WTHelperGetProvSignerFromChain(p, 0, false, 0); let c = WTHelperGetProvCertFromChain(s, 0); (!c.is_null()).then(|| { let mut b = [0u16; 200]; let n = CertGetNameStringW((*c).pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut b)) as usize; String::from_utf16_lossy(&b[..n.saturating_sub(1)]) }) } else { None };
-    d.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(HWND(-1isize as _), &mut how, &mut d as *mut _ as _); who
+    let mut how = WINTRUST_ACTION_GENERIC_VERIFY_V2; let good = WinVerifyTrust(HWND(-1isize as _), &mut how, &mut d) == 0;
+    let who = if good { let p = WTHelperProvDataFromStateData(d.hWVTStateData); let s = WTHelperGetProvSignerFromChain(p, 0, false.into(), 0); let c = WTHelperGetProvCertFromChain(s, 0); (!c.is_null()).then(|| { let mut b = [0u16; 200]; let n = CertGetNameStringW((*c).pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, std::ptr::null(), b.as_mut_ptr(), b.len() as u32) as usize; String::from_utf16_lossy(&b[..n.saturating_sub(1)]) }) } else { None };
+    d.dwStateAction = WTD_STATEACTION_CLOSE; WinVerifyTrust(HWND(-1isize as _), &mut how, &mut d); who
 } }
 
 // ---- registry ----

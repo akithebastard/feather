@@ -1,6 +1,6 @@
 //! A picture of each page that was put away, shown at once while the page itself opens again.
 //! The files are sealed to this Windows account, like the passwords, and go when their tab goes.
-use crate::{app, engine::View, later_in, px, store, vault, BAR, TABS};
+use crate::{app, engine::View, later_in, store, vault};
 use std::{cell::Cell, hash::{DefaultHasher, Hash, Hasher}, path::PathBuf, rc::Rc};
 use webview2_com::{CapturePreviewCompletedHandler, Microsoft::Web::WebView2::Win32::*};
 use windows::{core::*, Win32::{Foundation::*, Graphics::{Gdi::*, Imaging::*}, System::Com::*, UI::{Shell::SHCreateMemStream, WindowsAndMessaging::*}}};
@@ -29,12 +29,12 @@ fn read(s: &IStream) -> Option<Vec<u8>> { unsafe {
 pub struct Cover { hwnd: HWND, bits: HBITMAP, tab: u64 }
 /// Lays the picture over the page area. False: there is none.
 pub fn show(tab: u64, url: &str) -> bool {
-    hide(None); let h = app(|a| a.hwnd); let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); } let top = if app(|a| a.full.is_some()) { 0 } else { px(TABS + BAR) }; let (w, high) = (r.right, r.bottom - top); if w < 1 || high < 1 { return false; }
+    hide(None); let h = app(|a| a.hwnd); let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); } let top = app(|a| if a.full.is_some() { 0 } else { crate::head(a) }); let (w, high) = (r.right, r.bottom - top); if w < 1 || high < 1 { return false; }
     let Some(bits) = std::fs::read(dir().join(name(url))).ok().and_then(|b| vault::windows_seal(&b, false)).and_then(|b| bitmap(&b, w, high).ok()) else { return false };
     lay(tab, bits)
 }
 pub fn lay(tab: u64, bits: HBITMAP) -> bool {
-    let h = app(|a| a.hwnd); let mut b = BITMAP::default(); unsafe { GetObjectW(bits.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as _)); } let (w, high) = (b.bmWidth, b.bmHeight); let top = if app(|a| a.full.is_some()) { 0 } else { px(TABS + BAR) };
+    let h = app(|a| a.hwnd); let mut b = BITMAP::default(); unsafe { GetObjectW(bits.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as _)); } let (w, high) = (b.bmWidth, b.bmHeight); let top = app(|a| if a.full.is_some() { 0 } else { crate::head(a) });
     unsafe {
         let Ok(c) = CreateWindowExW(WS_EX_NOPARENTNOTIFY, w!("STATIC"), None, WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(0xE /* SS_BITMAP */), 0, top, w, high, Some(h), None, None, None) else { let _ = DeleteObject(bits.into()); return false };
         SendMessageW(c, 0x172 /* STM_SETIMAGE */, None, Some(LPARAM(bits.0 as isize))); let _ = SetWindowPos(c, Some(HWND_TOP), 0, top, w, high, SWP_NOACTIVATE | SWP_SHOWWINDOW); let _ = UpdateWindow(c);

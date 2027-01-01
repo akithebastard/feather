@@ -33,8 +33,10 @@ Most browsers bring a whole web engine with them. Feather uses the one that is a
 | **Yours** | Themes, accent colours, brightness, fonts, or your own picture, with colours that match it by themselves. |
 | **Calm Google** | If you like, Google shows only links: no AI answers, no shopping boxes. |
 | **Light YouTube** | An optional simpler YouTube that needs about a third less memory. |
+| **Small YouTube player** | Optional. Plays videos in Feather's own tiny player instead of YouTube's page, with suggestions, comments and likes, for a small part of the memory. The settings say what you give up. |
 | **Downloads** | Progress, speed and time left under one button. A download that was cut off goes on by itself. |
 | **Passwords** | Saved and filled in for you, locked to your Windows account. |
+| **Bookmarks bar** | On new tabs, always, or never. |
 | **Moving in** | Brings history and bookmarks from Firefox, Chrome, Edge and Brave, and passwords from a file. |
 | **And the rest** | Private windows, pinned tabs, picture in picture, zoom that is remembered per website, backups, updates. |
 
@@ -53,6 +55,18 @@ Internet gone in the middle of a download? Feather waits, tries again by itself,
 <img src="docs/downloads.webp" width="620" alt="A download is cut off, goes on by itself and finishes">
 
 </div>
+
+## Security
+
+- Websites run in Microsoft Edge's engine, inside its sandbox. Microsoft keeps it up to date by itself, so security fixes do not wait for Feather.
+- Microsoft Defender SmartScreen checks websites and downloads.
+- Feather opens the encrypted version of a website, and asks before opening one that has none. Pages without encryption are marked **Not secure**.
+- Saved passwords are encrypted for your Windows account. They are only offered on the website they belong to, and showing or copying one asks for Windows Hello, if your PC has it.
+- Websites have to ask before they use your camera, microphone or location, or open another program.
+- Updates come from this page only, and are not installed if their checksum does not match.
+- Feather has no account and no tracking of its own. What the engine tells Microsoft follows your Windows settings, and SmartScreen asks Microsoft about sites and files. All of Feather's code is here to read.
+
+Feather is made by one person. It has not been checked by a security company, and it has no paid signing certificate, so Windows may warn you when you install it.
 
 ## Install
 

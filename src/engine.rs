@@ -44,6 +44,15 @@ fn make_spare(env: &ICoreWebView2Environment) {
     if unsafe { env.CreateCoreWebView2Controller(app(|a| a.hwnd), &done) }.is_err() { SPARE.with(|s| s.borrow_mut().0 = false); }
 }
 fn take_spare() -> Option<ICoreWebView2Controller> { SPARE.with(|s| s.borrow_mut().1.take()).map(|s| s.0) }
+/// The cookies YouTube has here, as one line. Nothing at all if nobody is logged in.
+pub fn cookies(web: &ICoreWebView2, then: impl FnOnce(String) + 'static) {
+    let then = std::rc::Rc::new(std::cell::Cell::new(Some(then))); let same = then.clone();
+    let done = GetCookiesCompletedHandler::create(Box::new(move |_, l| { let mut s = String::new(); let mut known = false; if let Some(l) = l { let mut n = 0; unsafe { let _ = l.Count(&mut n); for i in 0..n { if let Ok(c) = l.GetValueAtIndex(i) { let (mut k, mut v) = (PWSTR::null(), PWSTR::null()); if c.Name(&mut k).is_err() || c.Value(&mut v).is_err() { continue; } let (k, v) = (take_pwstr(k), take_pwstr(v)); known |= k == "SAPISID" || k == "__Secure-3PAPISID"; if !s.is_empty() { s += "; "; } s += &format!("{k}={v}"); } } } } if let Some(t) = same.take() { t(if known { s } else { String::new() }); } Ok(()) }));
+    if unsafe { web.cast::<ICoreWebView2_2>().and_then(|w| w.CookieManager()).and_then(|m| m.GetCookies(w!("https://www.youtube.com/"), &done)) }.is_err() { if let Some(t) = then.take() { t(String::new()); } }
+}
+/// The same for a player that started without a page. The engine starts for it if it must, and ends again.
+pub fn login(id: u64) { let _w = crate::of_tab(id); if let Some(v) = app(|a| a.all().find_map(|t| t.view.clone())) { return cookies(&v.web, move |s| crate::later(crate::Later::Do(Box::new(move || crate::film::lend(id, s))))); } if app(|a| a.private) { return crate::film::lend(id, String::new()); } spare(); borrow(id, 100); }
+fn borrow(id: u64, left: u32) { let _w = crate::of_tab(id); match SPARE.with(|s| s.borrow().1.as_ref().map(|c| c.0.clone())) { Some(c) => match unsafe { c.CoreWebView2() } { Ok(w) => cookies(&w, move |s| crate::later(crate::Later::Do(Box::new(move || { crate::film::lend(id, s); let _w = crate::of_tab(id); drop_spare(0); })))), Err(_) => crate::film::lend(id, String::new()) }, None if left > 0 => crate::later_in(100, move || borrow(id, left - 1)), None => crate::film::lend(id, String::new()) } }
 pub fn drop_spare(after: u64) { if let Some(c) = SPARE.with(|s| s.borrow_mut().1.take_if(|x| x.1.elapsed().as_secs() >= after)) { unsafe { let _ = c.0.Close(); } quit_if_unused(); } }
 fn start() {
     if app(|a| std::mem::replace(&mut a.starting, true)) { return; }
@@ -112,18 +121,19 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         Ok(())
     })), &mut token)?;
     web.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |w, a| { let _w = crate::of_tab(id);
-        if let (Some(w), Some(a)) = (&w, &a) { if film(id, &take(|p| a.Uri(p))) { return a.SetCancel(true); } if let Some(to) = light_youtube(&take(|p| a.Uri(p))) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } if let Some(to) = plain(&take(|p| a.Uri(p))).filter(|_| tab(id, |t| t.plain.replace(Instant::now()).is_none_or(|x| x.elapsed().as_secs() > 20)) == Some(true)) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } darken(w, &take(|p| a.Uri(p))); }
+        if let (Some(w), Some(a)) = (&w, &a) { if let Some(to) = secure(id, a) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } if film(id, &take(|p| a.Uri(p))) { return a.SetCancel(true); } if let Some(to) = light_youtube(&take(|p| a.Uri(p))) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } if let Some(to) = plain(&take(|p| a.Uri(p))).filter(|_| tab(id, |t| t.plain.replace(Instant::now()).is_none_or(|x| x.elapsed().as_secs() > 20)) == Some(true)) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } darken(w, &take(|p| a.Uri(p))); }
         if let Some(v) = view(id) { behind(&v.ctl, true); } crate::later(crate::Later::Do(Box::new(move || crate::hide_offer(id)))); tab(id, |t| { t.dialogs = 0; t.loading = true; t.capture = false; }); redraw(); Ok(())
     })), &mut token)?;
     if let Ok(w) = web.cast::<ICoreWebView2_2>() { w.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |web2, _| { let _w = crate::of_tab(id); if let Some(v) = view(id) { behind(&v.ctl, false); } if let Some(p) = tab(id, |t| t.place.clone().filter(|p| p.url == t.url)).flatten() { put(web2.as_ref(), &p); } crate::later(crate::Later::Do(Box::new(move || { crate::later_in(90, move || crate::unveil(id)); crate::uncover(id, 600); }))); Ok(()) })), &mut token)?; }
-    web.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id); if a.is_some_and(|a| !flag(|p| a.IsErrorPage(p))) && tab(id, |t| t.broken.take()).flatten().is_some() { layout(); redraw(); } Ok(()) })), &mut token)?;
+    web.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id); if a.is_some_and(|a| !flag(|p| a.IsErrorPage(p))) && tab(id, |t| { t.up = None; t.hops = 0; t.broken.take() }).flatten().is_some() { layout(); redraw(); } Ok(()) })), &mut token)?;
     web.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |w, a| { let _w = crate::of_tab(id);
         let Some(w) = w else { return Ok(()) };
         if let Some(a) = a.filter(|a| !flag(|p| a.IsSuccess(p))) {
             let mut why = COREWEBVIEW2_WEB_ERROR_STATUS(0); a.WebErrorStatus(&mut why)?; if why == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED { return Ok(()); }
             let mut code = 0; if let Ok(a) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() { let _ = a.HttpStatusCode(&mut code); } // the site did answer, with an error
             let network = code == 0 && tab(id, |t| t.url.starts_with("web:")) == Some(false) && [COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN, COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT, COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR].contains(&why);
-            tab(id, |t| t.loading = false); redraw();
+            if code == 0 && ![COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED, COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED].contains(&why) && unsafe_site(id) { return Ok(()); }
+            tab(id, |t| { t.loading = false; t.up = None; }); redraw();
             // A link that turned into a download or opened a program ends like this too; that shows a moment later.
             if network { crate::later_in(400, move || { if tab(id, |t| t.away.is_none_or(|x| x.elapsed().as_secs() > 3)) != Some(true) { return; }
                 let url = tab(id, |t| { let again = !t.tried; t.tried = true; t.retry = again; t.broken = Some(trouble(why).into()); t.url.clone() }).unwrap_or_default(); if !app(|a| a.private) { store::failed(&url, why.0, code); } layout(); redraw(); crate::later_in(2000, move || if tab(id, |t| std::mem::take(&mut t.retry)) == Some(true) { redraw(); if let Some(v) = view(id) { let _ = v.web.Reload(); } }); }); }
@@ -311,6 +321,20 @@ pub fn memory() -> u64 { unsafe {
     ids.into_iter().filter_map(|p| { let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p).ok()?; let mut c = PROCESS_MEMORY_COUNTERS_EX2 { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() }; let ok = GetProcessMemoryInfo(h, &mut c as *mut _ as _, c.cb).is_ok(); let _ = CloseHandle(h); ok.then_some(c.PrivateWorkingSetSize as u64) }).sum::<u64>() >> 20
 } }
 /// Google's own check sends the first search on without its settings (`sei` is what it adds); this is that search with them again.
+/// The encrypted address to open instead. A site that leads back from there to the plain one has no other, so that one opens.
+fn secure(id: u64, a: &ICoreWebView2NavigationStartingEventArgs) -> Option<String> {
+    let url = take(|p| unsafe { a.Uri(p) }); let host = crate::panel::host(&url); let before = tab(id, |t| t.up.take()).flatten();
+    if url.starts_with("https://") { if before.as_deref().is_some_and(|b| crate::panel::host(b) == host) { tab(id, |t| t.up = before); } return None; }
+    let to = store::encrypted(&url).filter(|_| app(|a| a.prefs.safe && !a.loose.contains(&host)))?; if before.is_some_and(|b| crate::panel::host(&b) == host) || tab(id, |t| { t.hops = t.hops.saturating_add(1); t.hops > 5 }) == Some(true) { app(|a| a.loose.insert(host)); return None; }
+    let mut form = BOOL(0); unsafe { let _ = a.RequestHeaders().and_then(|h| h.Contains(w!("Content-Type"), &mut form)); } if form.as_bool() { return None; } // what was typed into a form would be lost on the way
+    tab(id, |t| t.up = Some(url.clone())); crate::later(crate::Later::Do(Box::new(move || crate::later_in(8000, move || if tab(id, |t| t.loading && t.up.as_ref() == Some(&url)) == Some(true) { unsafe_site(id); }))));
+    Some(to)
+}
+/// Asks before the plain address opens, when the encrypted one does not answer.
+fn unsafe_site(id: u64) -> bool {
+    let asks = tab(id, |t| { let Some(u) = &t.up else { return false }; t.broken = Some(format!("{} did not open over an encrypted connection. Others on the network could read or change what you see and type.", crate::panel::host(u))); t.loading = false; true }) == Some(true);
+    if asks { layout(); redraw(); } asks
+}
 fn plain(url: &str) -> Option<String> {
     let q = url.strip_prefix("https://www.google.com/search?")?.split('#').next()?; let has = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)); if !app(|a| a.prefs.plain) || has("sei=").is_none() || has("udm=").is_some() || has("tbm=").is_some() { return None; } Some(store::google(has("q=").filter(|q| !q.is_empty())?))
 }

@@ -76,6 +76,13 @@ pub fn save_session<'a>(tabs: impl Iterator<Item = (&'a str, &'a str, bool)>, at
     for (u, t, pin) in tabs { s += &format!("{}\t{}{}\n", clean(u), clean(t), if pin { PIN } else { "" }); }
     replace("session.txt", &s);
 }
+/// A page that came over the net without encryption. This PC itself does not count.
+pub fn exposed(url: &str) -> bool { url.strip_prefix("http://").is_some_and(|r| { let h = r.split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or(""); let h = h.split(':').next().unwrap_or(""); !(h.eq_ignore_ascii_case("localhost") || h.ends_with(".localhost") || h.starts_with("127.") || h == "[") }) }
+/// The encrypted address of a page on the open net; routers, other devices at home and special ports often have none.
+pub fn encrypted(url: &str) -> Option<String> {
+    if !exposed(url) { return None; } let rest = &url[7..]; let h = rest.split(['/', '?', '#']).next()?; let end = h.rsplit('.').next()?;
+    (h.contains('.') && !h.contains([':', '@', '[']) && !end.chars().all(|c| c.is_ascii_digit()) && !["local", "lan", "home", "internal", "localdomain", "arpa"].contains(&end)).then(|| format!("https://{rest}"))
+}
 pub fn bookmarks() -> Vec<Page> { pages("bookmarks.txt") }
 pub fn toggle_bookmark(url: &str, title: &str) -> bool {
     let mut b = bookmarks(); let had = b.len(); b.retain(|p| p.url != url);
@@ -157,6 +164,8 @@ mod tests {
     fn disk() {
         let d = std::env::temp_dir().join(format!("feather-test-{}", std::process::id())); fs::create_dir_all(&d).unwrap(); std::env::set_var("FEATHER_DATA", &d);
         save_session([("https://a", "A\tx\ny", false), ("https://b", "", false)].into_iter(), 1); let (p, at) = session(); assert_eq!((p.len(), at, &*p[0].title, &*p[1].url), (2, 1, "A x y", "https://b"));
+        assert!(exposed("http://a.com/") && exposed("http://192.168.1.1/") && !exposed("http://localhost:3000/") && !exposed("http://127.0.0.1:80/x") && !exposed("https://a.com/") && exposed("http://127.0.0.1@a.com/"));
+        assert_eq!(encrypted("http://a.com/b?c").as_deref(), Some("https://a.com/b?c")); for u in ["http://192.168.1.1/", "http://a.com:8080/", "http://router.lan/", "http://router/", "https://a.com/", "http://localhost/"] { assert_eq!(encrypted(u), None, "{u}"); }
         assert!(toggle_bookmark("https://a", "A")); assert!(!toggle_bookmark("https://a", "A")); assert!(bookmarks().is_empty());
         for (u, t) in [("https://www.youtube.com/", "YouTube"), ("https://x.com/", "<b>"), ("https://www.youtube.com/", "YouTube"), ("file:///c", "no")] { visited(u, t); }
         let h = history(); assert_eq!((h.len(), h[0].1), (2, 2)); assert_eq!(suggest("you", &h)[0].0, "https://www.youtube.com/"); assert!(suggest("zzz", &h).is_empty()); assert_eq!(escape("<b>\""), "&lt;b>&quot;"); assert_eq!(visits(9).len(), 3); forget("https://x.com/"); assert_eq!(visits(9).len(), 1); visited("https://x.com/", "<b>");

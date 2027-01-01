@@ -113,6 +113,8 @@ unsafe extern "system" fn window(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
 }
 
 fn main() -> Result<()> { unsafe {
+    // It is started from the downloads folder: libraries lying there must not get in.
+    { use windows::Win32::System::LibraryLoader::*; let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); let _ = SetDllDirectoryW(windows::core::w!("")); }
     let args: Vec<_> = std::env::args_os().skip(1).collect(); let into = args.iter().position(|a| a == "--into").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let removing = args.iter().any(|a| a == "--uninstall") || std::env::current_exe().is_ok_and(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Uninstall.exe")));
     let place = into.map_or_else(Place::usual, |dir| Place { dir, trial: true }); if removing && work::from_elsewhere(&place) { return Ok(()); }
@@ -123,6 +125,6 @@ fn main() -> Result<()> { unsafe {
     RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(window), hInstance: me, hIcon: sized(px(32)), hIconSm: sized(px(16)), hCursor: LoadCursorW(None, IDC_ARROW)?, lpszClassName: w!("FeatherSetup"), ..Default::default() });
     WIN.with(|w| *w.borrow_mut() = Some(Win { removing, on: !removing, hot: Hit::None, bar: 0.0, since: Instant::now(), fonts, icon: sized(px(120)), dpi, seen: ASK, place: (place.dir, place.trial) }));
     let h = CreateWindowExW(WS_EX_APPWINDOW, w!("FeatherSetup"), if removing { w!("Remove Feather") } else { w!("Feather Setup") }, WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, (GetSystemMetrics(SM_CXSCREEN) - px(WIDE)) / 2, (GetSystemMetrics(SM_CYSCREEN) - px(HIGH)) / 2, px(WIDE), px(HIGH), None, None, Some(me), None)?;
-    let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as _, 4); let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &HOT as *const _ as _, 4);
+    let _ = work::DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE.0, &(DWMWCP_ROUND.0 as u32), 4); let _ = work::DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR.0, &HOT.0, 4);
     let _ = ShowWindow(h, SW_SHOWNORMAL); let _ = SetForegroundWindow(h); SetTimer(Some(h), 1, 16, None); let mut m = MSG::default(); while GetMessageW(&mut m, None, 0, 0).as_bool() { let _ = TranslateMessage(&m); DispatchMessageW(&m); } Ok(())
 } }

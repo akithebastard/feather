@@ -24,18 +24,19 @@ pub const HOME: &str = "about:blank";
 const WELCOME: &str = "web:welcome";
 const TABS: i32 = 42;
 const BAR: i32 = 46;
+const SHELF: i32 = 34;
 const WM_LATER: u32 = WM_APP + 1;
 
 pub struct Place { pub url: String, pub x: i32, pub y: i32, pub storage: String }
 impl Clone for Place { fn clone(&self) -> Self { Place { url: self.url.clone(), x: self.x, y: self.y, storage: self.storage.clone() } } }
 pub struct Tab {
     pub id: u64, pub url: String, pub title: String, pub view: Option<View>, pub waking: bool, pub seen: Instant, pub place: Option<Place>, pub trail: store::Trail,
-    pub loading: bool, pub audio: bool, pub muted: bool, pub capture: bool, pub stay: bool, pub pin: bool, pub icon: Option<icon::Icon>, pub opener: Option<Opener>, pub tried: bool, pub retry: bool,
+    pub loading: bool, pub audio: bool, pub muted: bool, pub capture: bool, pub stay: bool, pub pin: bool, /** Chosen with Ctrl, to close several at once. */ pub picked: bool, pub icon: Option<icon::Icon>, pub opener: Option<Opener>, pub tried: bool, pub retry: bool, /** The unencrypted address for which the encrypted one is being tried. */ pub up: Option<String>, /** How often that happened before a page came, as two sites can lead to each other forever. */ pub hops: u8,
     /// Opened by a site, so an empty address is its page and not our start page.
     pub site: bool, pub broken: Option<String>, /** The small player, when it shows a video instead of a page. */ pub film: Option<film::Player>, /** The video whose real page was asked for. */ pub page: Option<String>, pub away: Option<Instant>, pub plain: Option<Instant>, /** Opened again after a sleep and there. */ pub back: bool, pub dialogs: u32, pub script: String, pub finder: Option<ICoreWebView2Find>, who: Option<(String, String)>, sent: Option<(String, String, String, Instant)>,
 }
 impl Tab {
-    fn new(id: u64, url: &str, title: &str, slept: bool) -> Tab { Tab { id, url: url.into(), title: title.into(), view: None, waking: false, seen: Instant::now(), place: None, trail: store::Trail { slept, ..Default::default() }, loading: false, audio: false, muted: false, capture: false, stay: false, pin: false, icon: None, opener: None, tried: false, retry: false, site: false, broken: None, film: None, page: None, away: None, plain: None, back: false, dialogs: 0, script: String::new(), finder: None, who: None, sent: None } }
+    fn new(id: u64, url: &str, title: &str, slept: bool) -> Tab { Tab { id, url: url.into(), title: title.into(), view: None, waking: false, seen: Instant::now(), place: None, trail: store::Trail { slept, ..Default::default() }, loading: false, audio: false, muted: false, capture: false, stay: false, pin: false, picked: false, icon: None, opener: None, tried: false, retry: false, up: None, hops: 0, site: false, broken: None, film: None, page: None, away: None, plain: None, back: false, dialogs: 0, script: String::new(), finder: None, who: None, sent: None } }
     /// The start page, which needs no engine.
     pub fn home(&self) -> bool { self.url == HOME && !self.site }
 }
@@ -45,12 +46,12 @@ impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) 
 pub enum Later { Close(u64), Crashed(u64), Lost, Set(u64, String), Do(Box<dyn FnOnce()>) }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-enum Hit { #[default] None, Tab(usize), Shut(usize), Sound(usize), New, Back, Forward, Reload, Star, Menu, Down, Retry, Fresh, Min, Max, Exit, Address }
+enum Hit { #[default] None, Tab(usize), Shut(usize), Sound(usize), New, Back, Forward, Reload, Star, Menu, Down, Retry, Fresh, /** A bookmark under the address, and the way to those that do not fit. */ Mark(usize), More, Min, Max, Exit, Address }
 
 pub struct App {
     /// The windows that are not at work right now; see `Win`.
     others: Vec<Win>, dpi: i32, /** Counts the windows, for their order. */ nth: u32, /** Came from a tab that was dragged out. */ torn: bool, pub cover: Option<photo::Cover>, /** Tabs of the first window, closed while others stay open: they come back with it. */ kept: Vec<(String, String, bool)>,
-    pub hwnd: HWND, edit: HWND, list: HWND, pub tabs: Vec<Tab>, at: usize, next: u64, closed: Vec<(String, String)>,
+    pub hwnd: HWND, edit: HWND, list: HWND, pub tabs: Vec<Tab>, at: usize, next: u64, /** The tab chosen last, where Ctrl+Shift+click starts. */ mark: u64, /** Sites without encryption the user opened anyway, until Feather closes. */ pub loose: std::collections::HashSet<String>, /** The bookmarks under the address: page, icon and the width of the name at 96 dpi. */ shelf: Vec<(store::Page, Option<icon::Icon>, i32)>, closed: Vec<(String, String)>,
     pub env: Option<ICoreWebView2Environment>, pub starting: bool, pub extended: bool, pub adding: u32, pub held: Vec<(View, String)>, pub bubble: Option<bubble::Bubble>, getting: bool, more: bool, pub zoom: HashMap<String, f64>, pub trouble: Option<String>, pub dirty: bool, pub hidden: bool, pub typing: bool,
     hot: Hit, drag: Option<usize>, scroll: i32, later: Vec<(HWND, Later)>, full: Option<(WINDOWPLACEMENT, WINDOW_STYLE)>, starred: bool,
     font: HFONT, icons: HFONT, small: HFONT, small_icons: HFONT, /** Name and details in the list of downloads. */ row: HFONT, note: HFONT, box_brush: HBRUSH, pub look: Look, hints: Vec<(String, String)>, roll: i32, pick: Option<usize>, past: Vec<(store::Page, u32)>, trimmed: bool,
@@ -95,7 +96,7 @@ static DPI: AtomicI32 = AtomicI32::new(96);
 pub fn app<R>(f: impl FnOnce(&mut App) -> R) -> R { APP.with(|a| f(a.borrow_mut().as_mut().expect("started"))) }
 pub fn px(v: i32) -> i32 { v * DPI.load(Ordering::Relaxed) / 96 }
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().collect() }
-pub fn redraw() { let h = app(|a| a.hwnd); let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); r.bottom = px(TABS + BAR); let _ = InvalidateRect(Some(h), if app(|a| a.current().view.is_some() && !a.home() && !a.broken()) { Some(&r) } else { None }, false); } }
+pub fn redraw() { let h = app(|a| a.hwnd); let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); r.bottom = px(TABS + BAR + SHELF); let _ = InvalidateRect(Some(h), if app(|a| a.current().view.is_some() && !a.home() && !a.broken()) { Some(&r) } else { None }, false); } }
 pub fn later(l: Later) { let h = app(|a| { a.later.push((a.hwnd, l)); a.hwnd }); unsafe { let _ = PostMessageW(Some(h), WM_LATER, WPARAM(0), LPARAM(0)); } }
 
 // ---- tabs ----
@@ -115,13 +116,13 @@ struct Veil { view: View, to: u64, close: bool, shot: std::rc::Rc<std::cell::Cel
 fn lift(v: Veil) {
     if v.close { shut(&v.view); engine::quit_if_unused(); return; }
     if app(|a| a.current().view.as_ref().is_some_and(|n| n.ctl == v.view.ctl)) { return; }
-    if v.shot.get() { let mut r = RECT::default(); unsafe { let _ = GetClientRect(app(|a| a.hwnd), &mut r); let _ = v.view.ctl.SetBounds(RECT { left: 0, top: r.bottom - 1, right: r.right, bottom: r.bottom * 2 - 1 - px(TABS + BAR) }); } } else { show(&v.view, false); }
+    if v.shot.get() { let mut r = RECT::default(); unsafe { let _ = GetClientRect(app(|a| a.hwnd), &mut r); let _ = v.view.ctl.SetBounds(RECT { left: 0, top: r.bottom - 1, right: r.right, bottom: r.bottom * 2 - 1 - app(|a| head(a)) }); } } else { show(&v.view, false); }
 }
 pub fn unveil(id: u64) { let _w = of_tab(id); if let Some(v) = app(|a| a.veil.take_if(|v| v.to == id)) { lift(v); } }
 fn select(i: usize) { select_from(i, None) }
 fn select_from(i: usize, closed: Option<View>) {
     hide_list(); photo::hide(None); if let Some(v) = app(|a| a.veil.take()) { lift(v); }
-    let Some((old, from, id)) = app(|a| { if i >= a.tabs.len() { return None; } let from = a.tabs.get(a.at).map(|t| t.url.clone()).unwrap_or_default(); let old = a.tabs.get_mut(a.at).and_then(|t| { t.seen = Instant::now(); t.view.clone() }); a.at = i; a.tabs[i].seen = Instant::now(); a.dirty = true; a.typing = false; Some((old, from, a.tabs[i].id)) }) else { return }; let close = closed.is_some(); let old = closed.or(old);
+    let Some((old, from, id)) = app(|a| { if i >= a.tabs.len() { return None; } let from = a.tabs.get(a.at).map(|t| t.url.clone()).unwrap_or_default(); let old = a.tabs.get_mut(a.at).and_then(|t| { t.seen = Instant::now(); t.view.clone() }); a.at = i; for t in &mut a.tabs { t.picked = false; } a.mark = a.tabs[i].id; a.tabs[i].seen = Instant::now(); a.dirty = true; a.typing = false; Some((old, from, a.tabs[i].id)) }) else { return }; let close = closed.is_some(); let old = closed.or(old);
     let ready = engine::view(id); let empty = app(|a| a.home() || a.hidden); // an empty tab needs no engine
     film::put(); if !empty { cover(id); }
     if let Some(v) = old.filter(|v| close || ready.as_ref().is_none_or(|n| n.ctl != v.ctl)) {
@@ -155,6 +156,13 @@ fn pictured(then: impl FnOnce() + 'static) { match app(|a| { let t = a.current()
 fn shut(v: &View) { if app(|a| a.loads.iter().any(|h| h.1.ctl == v.ctl)) { show(v, false); } else { unsafe { let _ = v.ctl.Close(); } } }
 /// Ends the hidden pages whose downloads are over.
 fn free_loads() { let over = app(|a| { let busy: Vec<u64> = a.downs.iter().filter(|d| d.open()).map(|d| d.tab).collect(); a.loads.extract_if(.., |h| !busy.contains(&h.0)).collect::<Vec<_>>() }); if over.is_empty() { return; } for (_, v) in &over { unsafe { let _ = v.ctl.Close(); } } engine::quit_if_unused(); }
+/// Ctrl+click adds a tab or takes it out again; with Shift everything from the last chosen one up to here. Pinned tabs are left out, as Ctrl+W does not close them.
+fn mark_tab(i: usize, upto: bool) {
+    app(|a| { let at = a.at; let from = a.tabs.iter().position(|t| t.id == a.mark).unwrap_or(at); let r = if upto { from.min(i)..=from.max(i) } else { i..=i };
+        for k in r { let t = &mut a.tabs[k]; t.picked = !t.pin && k != at && (upto || !t.picked); } a.mark = a.tabs[i].id; }); redraw();
+}
+/// What Ctrl+W closes: the chosen tabs, then the one in front, so that none of them comes to the front in between.
+fn doomed(a: &App) -> Vec<u64> { a.tabs.iter().filter(|t| t.picked).chain(Some(a.current()).filter(|t| !t.pin)).map(|t| t.id).collect() }
 fn close(i: usize) {
     let Some((t, last, was)) = app(|a| { if i >= a.tabs.len() { return None; } let was = a.at == i; let last = a.tabs.len() == 1; if last { return Some((None, true, was)); }
         let t = a.tabs.remove(i); if t.url != HOME && t.url != WELCOME { a.closed.push((t.url.clone(), t.title.clone())); if a.closed.len() > 30 { a.closed.remove(0); } } if a.at > i || a.at >= a.tabs.len() { a.at -= 1; } a.dirty = true; Some((Some(t), false, was)) }) else { return };
@@ -176,9 +184,9 @@ pub fn layout() {
     paper(); film::put();
     let (h, edit, view, full, home) = app(|a| (a.hwnd, a.edit, a.current().view.clone(), a.full.is_some(), a.home()));
     let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); }
-    let top = if full { 0 } else { px(TABS + BAR) };
+    let top = if full { 0 } else { app(|a| head(a)) };
     if let Some(v) = view { unsafe { let _ = v.ctl.SetBounds(RECT { left: 0, top, right: r.right, bottom: r.bottom.max(top) }); let _ = v.ctl.SetIsVisible(!home && !app(|a| a.hidden || a.broken())); } }
-    let (b, line, font) = app(|a| { a.high = r.bottom; (field(a, r.right), px(a.prefs.size + if home { 11 } else { 7 }), if home { a.mid } else { a.font }) }); let (left, right) = if home { (px(56), px(24)) } else { (px(18), px(if app(|a| a.finding) { 118 } else { 42 })) };
+    let (b, line, font) = app(|a| { a.high = r.bottom; (field(a, r.right), px(a.prefs.size + if home { 11 } else { 7 }), if home { a.mid } else { a.font }) }); let (left, right) = if home { (px(56), px(24)) } else { (px(if app(|a| warned(a)) { 98 } else { 18 }), px(if app(|a| a.finding) { 118 } else { 42 })) };
     unsafe { if SendMessageW(edit, WM_GETFONT, None, None).0 != font.0 as isize { SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))); }
         let _ = SetWindowPos(edit, None, b.left + left, (b.top + b.bottom - line) / 2, (b.right - b.left - left - right).max(0), line, SWP_NOZORDER | SWP_NOACTIVATE); let _ = ShowWindow(edit, if full { SW_HIDE } else { SW_SHOWNA }); }
 }
@@ -200,7 +208,7 @@ pub static LISTED: AtomicI32 = AtomicI32::new(0);
 static DOWN: AtomicBool = AtomicBool::new(false);
 fn edge(w: i32) -> i32 { (w - px(if DOWN.load(Ordering::Relaxed) { 92 } else { 52 })).max(px(140)) }
 /// The news of an update, on the start page under the tabs. In a low window it moves up, clear of the greeting.
-fn fresh_box(a: &App, w: i32) -> RECT { let half = px(130).min(w / 2 - px(50)); let top = px(70).min(field(a, w).top - px(88) - px(36)).max(px(TABS + 2)); RECT { left: w / 2 - half, top, right: w / 2 + half, bottom: top + px(36) } }
+fn fresh_box(a: &App, w: i32) -> RECT { let half = px(130).min(w / 2 - px(50)); let top = px(if shelf(a, w).is_empty() { 70 } else { TABS + BAR + SHELF + 8 }).min(field(a, w).top - px(88) - px(36)).max(px(TABS + 2)); RECT { left: w / 2 - half, top, right: w / 2 + half, bottom: top + px(36) } }
 fn retry_box(a: &App, w: i32) -> RECT { let y = px(TABS + BAR) + (a.high - px(TABS + BAR)) * 42 / 100 + px(50); RECT { left: w / 2 - px(62), top: y, right: w / 2 + px(62), bottom: y + px(40) } }
 /// Pinned tabs come first, small and always in sight; the others share the room behind them.
 fn pins(a: &App) -> usize { a.tabs.iter().take_while(|t| t.pin).count() }
@@ -219,11 +227,31 @@ fn place(hit: Hit, w: i32) -> RECT {
 fn tab_box(a: &App, i: usize, w: i32) -> RECT { let n = pins(a); let (t, x) = if i < n { (px(PINNED), px(8) + px(PINNED) * i as i32) } else { let t = tab_width(a, w); (t, px(8) + pinned_width(a) + t * (i - n) as i32 - a.scroll) }; RECT { left: x, top: px(6), right: x + t - px(4), bottom: px(TABS - 2) } }
 fn new_box(a: &App, w: i32) -> RECT { let x = (tab_box(a, a.tabs.len(), w).left).min(w - px(46 * 3 + 40)).max(px(6)); RECT { left: x, top: px(7), right: x + px(34), bottom: px(TABS - 3) } }
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
+/// Whether the address says that this page came without encryption.
+fn warned(a: &App) -> bool { !a.home() && !a.finding && store::exposed(&a.current().url) }
+/// Where a page begins: under the tabs, the address and, if the user wants them always, the bookmarks.
+pub fn head(a: &App) -> i32 { px(TABS + BAR) + if a.prefs.marks == 2 && !a.shelf.is_empty() { px(SHELF) } else { 0 } }
+/// The places of the bookmarks that fit. When some do not, the last place is for the button to all of them.
+fn shelf(a: &App, w: i32) -> Vec<RECT> {
+    let mut v = vec![]; if a.prefs.marks == 0 || a.prefs.marks == 1 && !a.home() { return v; } let (mut x, top) = (px(8), px(TABS + BAR) + px(2));
+    for (i, s) in a.shelf.iter().enumerate() { let t = px((s.2 + 40).min(180)); if x + t > w - px(if i + 1 == a.shelf.len() { 8 } else { 44 }) { v.push(RECT { left: x, top, right: x + px(32), bottom: top + px(28) }); break; } v.push(RECT { left: x, top, right: x + t, bottom: top + px(28) }); x += t + px(2); } v
+}
+/// Reads the bookmarks for the row under the address; needed after every change of them.
+fn shelve() {
+    let new = if app(|a| a.prefs.marks) == 0 { vec![] } else { let (font, dpi) = app(|a| (a.font, a.dpi)); let db = import::Icons::open();
+        store::bookmarks().into_iter().take(60).map(|p| { let i = db.of(&panel::host(&p.url)).and_then(|i| import::picture(&i)); let n = panel::width(mark_name(&p), font) * 96 / dpi.max(1) + 2; (p, i, n) }).collect() };
+    app(|a| a.shelf = new);
+}
+/// Whether a place holds a bookmark and not the button to the others.
+fn named(r: &RECT) -> bool { r.right - r.left > px(32) }
+fn mark_name(p: &store::Page) -> &str { if p.title.is_empty() { &p.url } else { &p.title } }
+fn shelved() { shelve(); each(|| { layout(); redraw(); }); }
 fn hit(a: &App, x: i32, y: i32, w: i32) -> Hit {
     for h in [Hit::Exit, Hit::Max, Hit::Min, Hit::Back, Hit::Forward, Hit::Reload, Hit::Star, Hit::Down, Hit::Menu] { if inside(&place(h, w), x, y) && !(h == Hit::Star && (a.home() || a.finding)) && !(h == Hit::Down && !DOWN.load(Ordering::Relaxed)) { return h; } }
     if a.broken() && inside(&retry_box(a, w), x, y) { return Hit::Retry; }
     if a.home() && a.fresh.is_some() && inside(&fresh_box(a, w), x, y) { return Hit::Fresh; }
     if inside(&field(a, w), x, y) { return Hit::Address; }
+    if let Some((i, r)) = shelf(a, w).iter().enumerate().find(|r| inside(r.1, x, y)) { return if named(r) { Hit::Mark(i) } else { Hit::More }; }
     if inside(&new_box(a, w), x, y) { return Hit::New; }
     if x >= new_box(a, w).left { return Hit::None; }
     for i in 0..a.tabs.len() { let r = tab_box(a, i, w); if inside(&r, x, y) {
@@ -248,6 +276,10 @@ impl Canvas {
         let i = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
         let mut bits = std::ptr::null_mut(); let bmp = CreateDIBSection(Some(to), &i, DIB_RGB_COLORS, &mut bits, None, 0).ok()?; let dc = CreateCompatibleDC(Some(to)); let old = SelectObject(dc, bmp.into()); Some(Canvas { dc, bmp, old, bits: bits as _, w, h })
     } }
+    /// A picture as big as `r`, with round corners.
+    fn picture(&self, r: &RECT, radius: i32, from: &[u32]) { let _ = unsafe { GdiFlush() }; let (w, h) = (r.right - r.left, r.bottom - r.top); if from.len() != (w * h) as usize { return; } let rad = radius.min(w / 2).min(h / 2).max(0) as f32;
+        for y in r.top.max(0)..r.bottom.min(self.h) { for x in r.left.max(0)..r.right.min(self.w) { let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5); let dx = fx - fx.clamp(r.left as f32 + rad, r.right as f32 - rad); let dy = fy - fy.clamp(r.top as f32 + rad, r.bottom as f32 - rad); let cover = if dx == 0.0 || dy == 0.0 { 256 } else { ((rad - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0) * 256.0) as u32 };
+            let (p, c) = (unsafe { &mut *self.bits.add((y * self.w + x) as usize) }, from[((y - r.top) * w + x - r.left) as usize]); let mix = |i: u32| ((*p >> (8 * i) & 255) * (256 - cover) + (c >> (8 * i) & 255) * cover) >> 8; *p = mix(0) | mix(1) << 8 | mix(2) << 16; } } }
     fn round(&self, r: &RECT, radius: i32, c: COLORREF) {
         let _ = unsafe { GdiFlush() }; let ink = [c.0 >> 16 & 255, c.0 >> 8 & 255, c.0 & 255]; let rad = radius.min((r.right - r.left) / 2).min((r.bottom - r.top) / 2).max(0) as f32; // blue, green, red
         for y in r.top.max(0)..r.bottom.min(self.h) { for x in r.left.max(0)..r.right.min(self.w) {
@@ -270,11 +302,11 @@ mod tests { #[test] fn waits() { assert_eq!([1, 2, 6, 7, 900].map(super::wait), 
 fn paint(h: HWND) { unsafe { let mut p = PAINTSTRUCT::default(); draw(h, BeginPaint(h, &mut p)); let _ = EndPaint(h, &p); } }
 /// The start page as a picture, to lay over the old page while that one is still being pictured.
 fn front() -> Option<HBITMAP> { unsafe {
-    let h = app(|a| a.hwnd); let mut r = RECT::default(); GetClientRect(h, &mut r).ok()?; let top = px(TABS + BAR); let d = GetDC(Some(h)); let c = Canvas::new(d, r.right, r.bottom - top); ReleaseDC(Some(h), d); let c = c?;
+    let h = app(|a| a.hwnd); let mut r = RECT::default(); GetClientRect(h, &mut r).ok()?; let top = app(|a| head(a)); let d = GetDC(Some(h)); let c = Canvas::new(d, r.right, r.bottom - top); ReleaseDC(Some(h), d); let c = c?;
     let _ = SetViewportOrgEx(c.dc, 0, -top, None); draw(h, c.dc); SelectObject(c.dc, c.old); let _ = DeleteDC(c.dc); let b = c.bmp; std::mem::forget(c); Some(b)
 } }
 fn draw(h: HWND, to: HDC) { unsafe {
-    let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); let w = r.right; let top = px(TABS + BAR);
+    let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); let w = r.right; let top = app(|a| head(a));
     app(|a| {
         let k = a.look; let empty = a.home() || a.current().view.is_none() || a.broken();
         let high = if (a.home() || a.broken()) && a.full.is_none() { r.bottom } else { top };
@@ -285,7 +317,8 @@ fn draw(h: HWND, to: HDC) { unsafe {
                 if i == 0 && n > 0 { fill(d, &RECT { left: 0, top: 0, right: px(6) + pinned_width(a), bottom: px(TABS) }, k.back); }
                 let r = tab_box(a, i, w); if r.right < 0 || r.left > w - px(150) { continue; }
                 let t = &a.tabs[i]; let on = i == a.at; let awake = t.view.is_some() || t.waking || t.home(); let over = matches!(a.hot, Hit::Tab(n) | Hit::Shut(n) | Hit::Sound(n) if n == i);
-                if on || over { cv.round(&r, px(10), if on { k.front } else { k.hot }); }
+                if on || over || t.picked { cv.round(&r, px(10), if on { k.front } else { k.hot }); }
+                if t.picked || on && a.tabs.iter().any(|t| t.picked) && !t.pin { fill(d, &RECT { left: r.left + px(10), top: r.bottom - px(2), right: r.right - px(10), bottom: r.bottom }, k.mark); }
                 let wide = r.right - r.left > px(80); let ix = r.left + px(11); let iy = (r.top + r.bottom - px(16)) / 2;
                 if on && !wide && !t.pin {} // no room: only its cross
                 else if t.loading { text(d, RECT { left: ix, top: r.top, right: ix + px(18), bottom: r.bottom }, "\u{E895}", k.mark, a.icons, DT_LEFT); }
@@ -306,8 +339,12 @@ fn draw(h: HWND, to: HDC) { unsafe {
                 if over { if frame { fill(d, &q, if b == Hit::Exit { rgb(0xc42b1c) } else { k.hot }); } else { cv.round(&q, px(if b == Hit::Star { 16 } else { 10 }), k.hot); } }
                 text(d, q, g, if !live { k.hot } else if over && b == Hit::Exit { rgb(0xffffff) } else if (b == Hit::Star && a.starred) || (b == Hit::Down && a.downs.iter().any(|d| d.state == 0 || d.state == 5)) { k.mark } else { k.ink }, if frame { a.small_icons } else { a.icons }, DT_CENTER);
             }
+            if warned(a) { text(d, RECT { left: f.left + px(18), right: f.left + px(96), ..f }, "Not secure", rgb(0xe5534b), a.small, DT_LEFT); }
             if a.finding { text(d, RECT { left: f.right - px(110), right: f.right - px(18), ..f }, &if a.term.is_empty() { String::new() } else { format!("{} / {}", a.found.0, a.found.1) }, k.soft, a.font, DT_RIGHT); }
-            if let Some(why) = &c.broken { let q = retry_box(a, w); text(d, RECT { left: 0, top: q.top - px(130), right: w, bottom: q.top - px(70) }, if c.retry { "Trying again…" } else { "This page did not open" }, k.ink, a.big, DT_CENTER); text(d, RECT { left: px(20), top: q.top - px(62), right: w - px(20), bottom: q.top - px(30) }, why, k.soft, a.font, DT_CENTER); cv.round(&q, px(20), k.mark); text(d, q, "Try again", panel::on(k.mark), a.font, DT_CENTER); }
+            if let Some(why) = &c.broken { let q = retry_box(a, w); text(d, RECT { left: 0, top: q.top - px(130), right: w, bottom: q.top - px(70) }, if c.up.is_some() { "This site is not secure" } else if c.retry { "Trying again…" } else { "This page did not open" }, k.ink, a.big, DT_CENTER); text(d, RECT { left: px(20), top: q.top - px(62), right: w - px(20), bottom: q.top - px(30) }, why, k.soft, a.font, DT_CENTER); cv.round(&q, px(20), k.mark); text(d, q, if c.up.is_some() { "Open anyway" } else { "Try again" }, panel::on(k.mark), a.font, DT_CENTER); }
+            for (i, q) in shelf(a, w).iter().enumerate() { let on = named(q); if a.hot == if on { Hit::Mark(i) } else { Hit::More } { cv.round(q, px(8), k.hot); } if !on { text(d, *q, "\u{E712}", k.soft, a.icons, DT_CENTER); continue; }
+                let (p, icon, _) = &a.shelf[i]; let (ix, iy) = (q.left + px(8), (q.top + q.bottom - px(16)) / 2); if let Some(i) = icon { icon::draw(d, i, ix, iy); } else { let c = mark_name(p).chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string(); let b = RECT { left: ix, top: iy, right: ix + px(16), bottom: iy + px(16) }; cv.round(&b, px(5), k.front); text(d, b, &c, k.soft, a.small, DT_CENTER); }
+                text(d, RECT { left: ix + px(22), right: q.right - px(6), ..*q }, mark_name(p), k.ink, a.font, DT_LEFT); }
             if a.home() {
                 let hello = if a.private { "Private window" } else { greeting(GetLocalTime().wHour) };
                 text(d, RECT { left: 0, top: f.top - px(84), right: w, bottom: f.top - px(24) }, hello, k.ink, a.big, DT_CENTER);
@@ -398,7 +435,7 @@ pub fn login_said(id: u64, site: String, w: &[String]) {
 }
 pub fn hide_offer(id: u64) { if app(|a| a.offer.as_ref().is_some_and(|o| o.tab == id)) { hide_list(); } }
 /// A place in the page, on the screen.
-pub fn in_page(p: POINT) -> POINT { let mut p = POINT { x: p.x, y: p.y + if app(|a| a.full.is_some()) { 0 } else { px(TABS + BAR) } }; unsafe { let _ = ClientToScreen(app(|a| a.hwnd), &mut p); } p }
+pub fn in_page(p: POINT) -> POINT { let mut p = POINT { x: p.x, y: p.y + app(|a| if a.full.is_some() { 0 } else { head(a) }) }; unsafe { let _ = ClientToScreen(app(|a| a.hwnd), &mut p); } p }
 fn take_offer(i: usize) {
     let Some(o) = app(|a| a.offer.take()) else { return }; hide_list(); let Some((kind, name, which)) = o.rows.get(i).cloned() else { return }; if kind == 'm' { return own("web:passwords"); }
     let (user, pass) = match kind { 'l' => match vault::load().and_then(|all| all.into_iter().find(|l| l.id == which)) { Some(l) => (l.user, l.pass), None => return }, 'n' => (String::new(), vault::invent()), _ => (name, String::new()) };
@@ -504,7 +541,7 @@ pub fn shortcut(key: u32, own: bool) -> bool {
         (VK_N, true, true, false) => private(),
         (VK_O, true, true, false) => crate::own("web:bookmarks"),
         (VK_F, true, false, false) => find_start(),
-        (VK_W, true, false, false) | (VK_F4, true, false, false) => if !app(|a| a.current().pin) { later(Later::Close(id)) },
+        (VK_W, true, false, false) | (VK_F4, true, false, false) => for id in app(|a| doomed(a)) { later(Later::Close(id)) },
         (VK_TAB, true, _, false) | (VK_NEXT, true, false, false) | (VK_PRIOR, true, false, false) => { let back = shift || k == VK_PRIOR; select(if back { (at + n - 1) % n } else { (at + 1) % n }) }
         (VK_0, true, false, false) | (VK_NUMPAD0, true, false, false) => engine::zoom_back(id),
         (_, true, false, false) if (0x31..=0x39).contains(&key) => select(if key == 0x39 { n - 1 } else { (key - 0x31) as usize }),
@@ -520,7 +557,8 @@ pub fn shortcut(key: u32, own: bool) -> bool {
     }
     true
 }
-fn star() { let (u, t) = app(|a| (a.current().url.clone(), a.current().title.clone())); if u != HOME { let on = store::toggle_bookmark(&u, &t); app(|a| a.starred = on); redraw(); } }
+fn add_marks(b: Vec<store::Page>) -> usize { let n = store::add_bookmarks(b); shelved(); n }
+fn star() { let (u, t) = app(|a| (a.current().url.clone(), a.current().title.clone())); if u != HOME { let on = store::toggle_bookmark(&u, &t); app(|a| a.starred = on); shelved(); } }
 fn mute(i: usize) { if let Some((id, on)) = app(|a| a.tabs.get(i).map(|t| (t.id, !t.muted))) { film::mute(id, on); } if let Some((v, on)) = app(|a| a.tabs.get_mut(i).map(|t| { t.muted = !t.muted; (t.view.clone(), t.muted) })) { if let Some(w) = v.and_then(|v| v.web.cast::<ICoreWebView2_8>().ok()) { unsafe { let _ = w.SetIsMuted(on); } } redraw(); } }
 pub fn fullscreen(on: bool) {
     let (h, was) = app(|a| (a.hwnd, a.full.is_some())); if on == was { return; }
@@ -599,14 +637,14 @@ fn set(id: u64, what: &str) {
     let (k, v) = what.split_once('=').unwrap_or((what, ""));
     match k {
         "google" => { new_tab("https://passwords.google.com/options", None, true, None); } "passwords" => import_passwords(), "passwords-out" => guarded(Box::new(export_passwords)), "go" if v.starts_with("web:") => engine::go(id, v), "clear" => clear_data(), "default" => default_browser(), "folder" => unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(store::home().as_path()), None, None, SW_SHOW); },
-        "h-del" => store::forget(v), "h-clear" => if ask("Clear history?", "Forgets every page you visited. Logins, bookmarks and passwords stay.", "Clear", "Cancel") { store::clear_history(); engine::go(id, "web:history"); }, "b-del" => { if store::bookmarks().iter().any(|b| b.url == v) { store::toggle_bookmark(v, ""); } }
+        "h-del" => store::forget(v), "h-clear" => if ask("Clear history?", "Forgets every page you visited. Logins, bookmarks and passwords stay.", "Clear", "Cancel") { store::clear_history(); engine::go(id, "web:history"); }, "b-del" => { if store::bookmarks().iter().any(|b| b.url == v) { store::toggle_bookmark(v, ""); shelved(); } }
         "never-del" => store::replace("never.txt", &store::read("never.txt").lines().filter(|l| *l != v).map(|l| format!("{l}\n")).collect::<String>()), "pic" => new_picture(id), "pic-off" => { each(|| app(|a| a.paper = None)); let p = app(|a| { let old = std::mem::take(&mut a.prefs.picture); a.prefs.set("picture", ""); let _ = std::fs::remove_file(store::home().join(old)); a.prefs.clone() }); p.save(); apply(); again_here(id); }
         "dl-ask" => { bubble::measure(); let s: String = app(|a| a.downs.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\n", d.id, d.size, d.all, d.look(), d.speed as i64)).collect()); hand(id, "web:downloads", &format!("dl\x1f{s}")); }
         "dl-folder" => { let p = app(|a| a.downs.last().map(|d| d.path.clone())).and_then(|p| std::path::Path::new(&p).parent().map(|p| p.to_path_buf())).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Downloads"))); if let Some(p) = p { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(p.as_path()), None, None, SW_SHOW); } } } "dl-clear" => { app(|a| a.downs.retain(Down::open)); save_downs(); engine::go(id, "web:downloads"); }
         k if k.starts_with("dl-") => if let Ok(n) = v.parse() { down_do(k, n) }, k if k.starts_with("pw-") => password(id, k, v),
-        "bookmarks" => if let Some(f) = choose(w!("Bookmark file (*.html)\0*.html;*.htm\0")) { let n = store::add_bookmarks(import::bookmark_file(&String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()))); tell(&format!("{n} new bookmarks added.")); },
-        "firefox" => match import::firefox() { Some((b, h)) => { import::firefox_icons(); let (b, h) = (store::add_bookmarks(b), store::add_history(h)); tell(&format!("From Firefox: {b} new bookmarks and {h} new history entries.")); } None => tell("No Firefox data could be read on this PC.") },
-        "other" => match import::chromium(v) { Some((b, h)) => { let (b, h) = (store::add_bookmarks(b), store::add_history(h)); tell(&format!("From {v}: {b} new bookmarks and {h} new history entries.")); } None => tell(&format!("No {v} data could be read on this PC.")) },
+        "bookmarks" => if let Some(f) = choose(w!("Bookmark file (*.html)\0*.html;*.htm\0")) { let n = add_marks(import::bookmark_file(&String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()))); tell(&format!("{n} new bookmarks added.")); },
+        "firefox" => match import::firefox() { Some((b, h)) => { import::firefox_icons(); let (b, h) = (add_marks(b), store::add_history(h)); tell(&format!("From Firefox: {b} new bookmarks and {h} new history entries.")); } None => tell("No Firefox data could be read on this PC.") },
+        "other" => match import::chromium(v) { Some((b, h)) => { let (b, h) = (add_marks(b), store::add_history(h)); tell(&format!("From {v}: {b} new bookmarks and {h} new history entries.")); } None => tell(&format!("No {v} data could be read on this PC.")) },
         "bookmarks-out" => export_bookmarks(),
         "backup-folder" => { let _ = std::fs::create_dir_all(backup::folder()); unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(backup::folder().as_path()), None, None, SW_SHOWNORMAL); } }
         "restore" => if ask("Restore this backup?", &format!("Bookmarks, history, tabs, settings and passwords go back to how they were on {v}. Feather restarts. What you have now is kept as \u{201c}{}\u{201d}.", backup::BEFORE), "Restore", "Cancel") { again(Again::Restore(v.into())); },
@@ -630,8 +668,12 @@ fn get_addons() {
 fn addon_news() { let s = addons::states(app(|a| a.getting || a.adding > 0)); for id in app(|a| a.all().map(|t| t.id).collect::<Vec<_>>()) { hand(id, WELCOME, &format!("add\x1f{s}")); } }
 pub fn addon_in(name: &str) { if name == "BTRoblox" && !app(|a| a.all().any(|t| t.url == WELCOME)) { panel::tip("BTRoblox is added", true); } addon_news(); }
 fn apply() {
-    store::ENGINE.store(app(|a| a.prefs.search), Ordering::Relaxed); store::PLAIN.store(app(|a| a.prefs.plain), Ordering::Relaxed); each(|| { look(); fonts(); layout();
+    store::ENGINE.store(app(|a| a.prefs.search), Ordering::Relaxed); store::PLAIN.store(app(|a| a.prefs.plain), Ordering::Relaxed); each(|| { look(); fonts(); shelve(); layout();
     for v in app(|a| a.tabs.iter().filter_map(|t| t.view.clone().map(|v| (t.id, v))).collect::<Vec<_>>()) { engine::dress(v.0, &v.1.web); } film::dress(); redraw(); });
+}
+fn mark_menu(i: usize) {
+    let Some((u, t)) = app(|a| a.shelf.get(i).map(|s| (s.0.url.clone(), s.0.title.clone()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
+    match popup(&[(1, "\u{E8A7}Open in a new tab".into()), (2, "\u{E711}Remove bookmark".into())], p) { 1 => { new_tab(&u, None, false, None); } 2 => { store::toggle_bookmark(&u, &t); app(|a| if a.current().url == u { a.starred = false; }); shelved(); } _ => {} }
 }
 fn tab_menu(i: usize) {
     let Some((id, url, muted, stay, pin, n)) = app(|a| a.tabs.get(i).map(|t| (t.id, t.url.clone(), t.muted, t.stay, t.pin, a.tabs.len()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
@@ -726,19 +768,19 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             return LRESULT(0);
         }
         WM_MOUSELEAVE => { app(|a| a.hot = Hit::None); redraw(); return LRESULT(0); }
-        WM_LBUTTONDOWN => { match app(|a| hit(a, x, y, c.right)) { Hit::Tab(i) => { select(i); app(|a| a.drag = Some(i)); SetCapture(h); } Hit::Address => { if !app(|a| a.finding) { focus_address(); marks(); } } Hit::Menu => app(|a| a.skip = a.menu.is_some()), _ => {} } return LRESULT(0); }
+        WM_LBUTTONDOWN => { match app(|a| hit(a, x, y, c.right)) { Hit::Tab(i) if w.0 & 8 != 0 => mark_tab(i, w.0 & 4 != 0), Hit::Tab(i) => { select(i); app(|a| a.drag = Some(i)); SetCapture(h); } Hit::Address => { if !app(|a| a.finding) { focus_address(); marks(); } } Hit::Menu => app(|a| a.skip = a.menu.is_some()), _ => {} } return LRESULT(0); }
         WM_LBUTTONUP => {
             if app(|a| a.drag.take()).is_some() { let _ = ReleaseCapture(); return LRESULT(0); }
             let id = app(|a| a.current().id);
             match app(|a| hit(a, x, y, c.right)) {
-                Hit::Shut(i) => close(i), Hit::Sound(i) => mute(i), Hit::New => { new_tab(HOME, None, true, None); } Hit::Back => engine::travel(id, -1), Hit::Forward => engine::travel(id, 1), Hit::Reload => reload(false), Hit::Star => star(), Hit::Down => bubble::toggle(), Hit::Retry => reload(true), Hit::Fresh => again(Again::Update), Hit::Menu => if !app(|a| std::mem::take(&mut a.skip)) { menu() },
+                Hit::Shut(i) => close(i), Hit::Sound(i) => mute(i), Hit::New => { new_tab(HOME, None, true, None); } Hit::Back => engine::travel(id, -1), Hit::Forward => engine::travel(id, 1), Hit::Reload => reload(false), Hit::Star => star(), Hit::Mark(i) => { let u = app(|a| a.shelf[i].0.url.clone()); if w.0 & 8 != 0 { new_tab(&u, None, false, None); } else { go(&u); } } Hit::More => own("web:bookmarks"), Hit::Down => bubble::toggle(), Hit::Retry => if let Some(u) = app(|a| { let at = a.at; let u = a.tabs[at].up.take()?; a.tabs[at].broken = None; a.loose.insert(panel::host(&u)); Some(u) }) { go(&u); } else { reload(true) }, Hit::Fresh => again(Again::Update), Hit::Menu => if !app(|a| std::mem::take(&mut a.skip)) { menu() },
                 Hit::Min => pictured(move || { let _ = ShowWindow(h, SW_MINIMIZE); }), Hit::Max => { let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); } Hit::Exit => { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } _ => {}
             }
             return LRESULT(0);
         }
         WM_CAPTURECHANGED => { app(|a| a.drag = None); }
-        WM_MBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { if !app(|a| a.tabs[i].pin) { close(i); } } return LRESULT(0); }
-        WM_RBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { tab_menu(i); } return LRESULT(0); }
+        WM_MBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { if !app(|a| a.tabs[i].pin) { close(i); } } else if let Hit::Mark(i) = app(|a| hit(a, x, y, c.right)) { let u = app(|a| a.shelf[i].0.url.clone()); new_tab(&u, None, false, None); } return LRESULT(0); }
+        WM_RBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { tab_menu(i); } else if let Hit::Mark(i) = app(|a| hit(a, x, y, c.right)) { mark_menu(i); } return LRESULT(0); }
         WM_MOUSEWHEEL => { let (n, at) = app(|a| (a.tabs.len(), a.at)); let up = (w.0 >> 16) as i16 > 0; if up && at > 0 { select(at - 1) } else if !up && at + 1 < n { select(at + 1) } return LRESULT(0); }
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { let e = app(|a| a.edit); if GetWindowTextLengthW(e) < 2 { let _ = InvalidateRect(Some(e), None, true); } if app(|a| a.finding) { let s = typed(e); let id = app(|a| { a.term = s.clone(); a.current().id }); engine::find(id, &s); return LRESULT(0); } let now = typed(e); if app(|a| a.typing && !a.pick.and_then(|i| a.hints.get(i)).is_some_and(|h| h.0 == now)) { if GetWindowTextLengthW(app(|a| a.edit)) == 0 { hide_list(); } else { suggest(); } let id = app(|a| a.current().id); engine::wake(id); } // the engine is up by the time the address is typed
             return LRESULT(0); }
@@ -759,7 +801,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_LATER => { run_later(); return LRESULT(0); }
         film::TELL => { film::heard(w.0, l.0); return LRESULT(0); }
-        WM_COPYDATA => { let d = &*(l.0 as *const COPYDATASTRUCT); let s = if d.lpData.is_null() { vec![] } else { std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2).to_vec() }; if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); let u = String::from_utf16_lossy(&s); let kept = if u.is_empty() { app(|a| std::mem::take(&mut a.kept)) } else { vec![] };
+        WM_COPYDATA => { let d = &*(l.0 as *const COPYDATASTRUCT); let s = if d.lpData.is_null() { vec![] } else { std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2).to_vec() }; if d.dwData == 3 || d.dwData == 4 { film::told(d.dwData, &String::from_utf16_lossy(&s)); return LRESULT(1); } if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); let u = String::from_utf16_lossy(&s); let kept = if u.is_empty() { app(|a| std::mem::take(&mut a.kept)) } else { vec![] };
             if !kept.is_empty() { let (tabs, at) = app(|a| { let mut v: Vec<Tab> = kept.into_iter().map(|k| { a.next += 1; Tab { pin: k.2, ..Tab::new(a.next, &k.0, &k.1, true) } }).collect(); a.next += 1; v.push(Tab::new(a.next, HOME, "", false)); let n = v.len() - 1; (v, n) }); open_window(|| tabs, at, None); return LRESULT(1); }
             new_tab(&if u.is_empty() { HOME.to_string() } else { store::to_url(&u) }, None, true, None); return LRESULT(1); }
         WM_SETTINGCHANGE => look(),
@@ -854,6 +896,8 @@ fn old_name() { unsafe { while [w!("Wraith"), w!("WraithPrivate")].iter().any(|c
 } } }
 
 fn main() -> Result<()> { unsafe {
+    // Libraries only come from Windows and our own folder, never from where a file happens to be opened.
+    { use windows::Win32::System::LibraryLoader::*; let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS); let _ = SetDllDirectoryW(w!("")); }
     let mut args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == "--update-addons") { addons::update(); return Ok(()); }
     if args.first().is_some_and(|a| a == "--film") { film::run(&args[1..]); return Ok(()); }
     if args.first().is_some_and(|a| a == "--update") { std::process::exit(addons::update_self()); }
@@ -869,7 +913,7 @@ fn main() -> Result<()> { unsafe {
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(list_proc), hInstance: me, lpszClassName: w!("FeatherList"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bubble::proc), hInstance: me, lpszClassName: w!("FeatherDowns"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
     let (h, edit, list) = frame(PCWSTR(class.as_ptr()))?; let dpi = GetDpiForWindow(h) as i32; DPI.store(dpi, Ordering::Relaxed);
-    APP.with(|a| *a.borrow_mut() = Some(App { others: vec![], dpi, nth: 0, torn: false, cover: None, kept: vec![], hwnd: h, edit, list, tabs: vec![], at: 0, next: 0, closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
+    APP.with(|a| *a.borrow_mut() = Some(App { others: vec![], dpi, nth: 0, torn: false, cover: None, kept: vec![], hwnd: h, edit, list, tabs: vec![], at: 0, next: 0, mark: 0, loose: Default::default(), shelf: vec![], closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
         font: HFONT::default(), icons: HFONT::default(), small: HFONT::default(), small_icons: HFONT::default(), row: HFONT::default(), note: HFONT::default(), box_brush: HBRUSH::default(), look: settings::THEMES[0].1, hints: vec![], roll: 0, pick: None, past: vec![], trimmed: false, private, prefs: settings::Prefs::load(), key: addons::random(), sent: None, high: 0, big: HFONT::default(), mid: HFONT::default(), glass: HFONT::default(), head: HFONT::default(), menu: None, cards: vec![], offer: None, tip: String::new(), tipper: HWND::default(), said: None, sites: HashMap::new(), downs: if private { vec![] } else { load_downs() }, loads: vec![], skip: false,
         finding: false, term: String::new(), found: (0, 0), proven: None, wish: None, clip: None, soon: vec![], paper: None, sizing: false, veil: None, shut: false, again: None, fresh: if private { None } else { addons::ready() } }));
     let _ = SetWindowSubclass(edit, Some(edit_proc), 1, 0);

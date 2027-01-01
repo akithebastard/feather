@@ -26,11 +26,14 @@ pub fn draw(d: HDC, i: &Icon, x: i32, y: i32) { unsafe {
 /// A picture file cut and scaled to fill w × h, as rows of blue, green, red, nothing.
 pub fn picture(file: &std::path::Path, w: i32, h: i32) -> Option<Vec<u8>> { unsafe { (|| -> Result<Vec<u8>> {
     let (w, h) = (w.max(1) as u32, h.max(1) as u32); let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-    let frame = f.CreateDecoderFromFilename(&HSTRING::from(file), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?; let (mut iw, mut ih) = (0, 0); frame.GetSize(&mut iw, &mut ih)?;
-    let k = (w as f64 / iw.max(1) as f64).max(h as f64 / ih.max(1) as f64); let (sw, sh) = (((iw as f64 * k).round() as u32).max(w), ((ih as f64 * k).round() as u32).max(h));
-    let z = f.CreateBitmapScaler()?; z.Initialize(&frame, sw, sh, WICBitmapInterpolationModeFant)?; let c = f.CreateFormatConverter()?; c.Initialize(&z, &GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-    let mut bits = vec![0u8; (w * h * 4) as usize]; c.CopyPixels(&WICRect { X: ((sw - w) / 2) as i32, Y: ((sh - h) / 2) as i32, Width: w as i32, Height: h as i32 }, w * 4, &mut bits)?; Ok(bits)
+    fit(&f, &f.CreateDecoderFromFilename(&HSTRING::from(file), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?, w as i32, h as i32)
 })().ok() } }
+pub fn fit(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, w: i32, h: i32) -> Result<Vec<u8>> { unsafe {
+    let (w, h) = (w.max(1) as u32, h.max(1) as u32); let (mut iw, mut ih) = (0, 0); frame.GetSize(&mut iw, &mut ih)?;
+    let k = (w as f64 / iw.max(1) as f64).max(h as f64 / ih.max(1) as f64); let (sw, sh) = (((iw as f64 * k).round() as u32).max(w), ((ih as f64 * k).round() as u32).max(h));
+    let z = f.CreateBitmapScaler()?; z.Initialize(frame, sw, sh, WICBitmapInterpolationModeFant)?; let c = f.CreateFormatConverter()?; c.Initialize(&z, &GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+    let mut bits = vec![0u8; (w * h * 4) as usize]; c.CopyPixels(&WICRect { X: ((sw - w) / 2) as i32, Y: ((sh - h) / 2) as i32, Width: w as i32, Height: h as i32 }, w * 4, &mut bits)?; Ok(bits)
+} }
 /// The colour a picture is mostly about: the strongest hue, or its grey.
 pub fn main_colour(bits: &[u8]) -> u32 {
     let mut hues = [[0f64; 4]; 24]; let mut grey = [0f64; 4];

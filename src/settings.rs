@@ -11,10 +11,10 @@ pub const SEARCH: [(&str, &str); 5] = [("Google", "https://www.google.com/search
 const fn look(back: u32, front: u32, field: u32, ink: u32, soft: u32, hot: u32, mark: u32) -> Look { Look { back: rgb(back), front: rgb(front), field: rgb(field), ink: rgb(ink), soft: rgb(soft), hot: rgb(hot), mark: rgb(mark) } }
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Prefs { pub theme: String, pub accent: Option<u32>, pub font: String, pub size: i32, pub search: usize, pub youtube: bool, pub plain: bool, pub offer: bool, pub picture: String, pub tint: u32, pub force_dark: bool, pub sleep: u64, /** The step the first-start questions are at, from 1; 0 when they are over. */ pub setup: u8, pub btroblox: bool,
+pub struct Prefs { pub theme: String, pub accent: Option<u32>, pub font: String, pub size: i32, pub search: usize, pub youtube: bool, pub film: bool, pub plain: bool, pub offer: bool, pub picture: String, pub tint: u32, pub force_dark: bool, pub sleep: u64, /** The step the first-start questions are at, from 1; 0 when they are over. */ pub setup: u8, pub btroblox: bool,
     /// How much lighter or darker each theme is, -100 to 100; one that is not here is as it came.
     pub bright: std::collections::BTreeMap<String, i32> }
-impl Default for Prefs { fn default() -> Self { Prefs { theme: "Black".into(), accent: Some(0xffffff), font: FONTS[0].into(), size: 14, search: 0, youtube: false, plain: true, offer: true, picture: String::new(), tint: 0x808080, force_dark: false, sleep: 30, setup: 0, btroblox: false, bright: [("Black".to_string(), 45)].into() } } }
+impl Default for Prefs { fn default() -> Self { Prefs { theme: "Black".into(), accent: Some(0xffffff), font: FONTS[0].into(), size: 14, search: 0, youtube: false, film: false, plain: true, offer: true, picture: String::new(), tint: 0x808080, force_dark: false, sleep: 30, setup: 0, btroblox: false, bright: [("Black".to_string(), 45)].into() } } }
 impl Prefs {
     pub fn load() -> Prefs { let mut p = Prefs::default(); for l in store::read("settings.txt").lines() { if let Some((k, v)) = l.split_once('\t') { p.set(k, v); } } p }
     /// Anything unknown or out of range is left as it was.
@@ -28,12 +28,12 @@ impl Prefs {
             "font" if FONTS.contains(&v) => self.font = v.into(), "size" => if let Ok(n @ 11..=20) = v.parse() { self.size = n },
             "search" => if let Some(i) = SEARCH.iter().position(|s| s.0 == v) { self.search = i },
             "bright" => for (t, n) in v.split(',').filter_map(|x| x.split_once('=')) { if let (true, Ok(n @ -100..=100)) = (["Like Windows", "Picture"].contains(&t) || THEMES.iter().any(|x| x.0 == t), n.parse()) { self.bright.insert(t.into(), n); } },
-            "youtube" => self.youtube = v == "1", "plain" => self.plain = v == "1", "offer" => self.offer = v == "1", "force_dark" => self.force_dark = v == "1", "sleep" => if let Ok(n) = v.parse() { self.sleep = n }, "setup" => if let Ok(n @ 0..=20) = v.parse() { self.setup = n }, "btroblox" => self.btroblox = v == "1", _ => {}
+            "youtube" => self.youtube = v == "1", "film" => self.film = v == "1", "plain" => self.plain = v == "1", "offer" => self.offer = v == "1", "force_dark" => self.force_dark = v == "1", "sleep" => if let Ok(n) = v.parse() { self.sleep = n }, "setup" => if let Ok(n @ 0..=20) = v.parse() { self.setup = n }, "btroblox" => self.btroblox = v == "1", _ => {}
         }
     }
     pub fn save(&self) {
         let accent = self.accent.map_or(String::new(), |a| format!("#{a:06x}")); let b = |on| if on { "1" } else { "0" }.to_string();
-        store::replace("settings.txt", &[("theme", self.theme.clone()), ("accent", accent), ("font", self.font.clone()), ("size", self.size.to_string()), ("search", SEARCH[self.search].0.into()), ("youtube", b(self.youtube)), ("plain", b(self.plain)), ("offer", b(self.offer)), ("picture", self.picture.clone()), ("tint", format!("#{:06x}", self.tint)), ("force_dark", b(self.force_dark)), ("sleep", self.sleep.to_string()), ("setup", self.setup.to_string()), ("btroblox", b(self.btroblox)), ("bright", self.bright.iter().map(|(t, n)| format!("{t}={n}")).collect::<Vec<_>>().join(","))].map(|(k, v)| format!("{k}\t{v}\n")).concat());
+        store::replace("settings.txt", &[("theme", self.theme.clone()), ("accent", accent), ("font", self.font.clone()), ("size", self.size.to_string()), ("search", SEARCH[self.search].0.into()), ("film", b(self.film)), ("youtube", b(self.youtube)), ("plain", b(self.plain)), ("offer", b(self.offer)), ("picture", self.picture.clone()), ("tint", format!("#{:06x}", self.tint)), ("force_dark", b(self.force_dark)), ("sleep", self.sleep.to_string()), ("setup", self.setup.to_string()), ("btroblox", b(self.btroblox)), ("bright", self.bright.iter().map(|(t, n)| format!("{t}={n}")).collect::<Vec<_>>().join(","))].map(|(k, v)| format!("{k}\t{v}\n")).concat());
     }
 }
 

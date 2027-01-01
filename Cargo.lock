@@ -8,6 +8,7 @@ version = "1.0.14"
 dependencies = [
  "webview2-com",
  "windows",
+ "windows-core",
  "windows-future",
 ]
 

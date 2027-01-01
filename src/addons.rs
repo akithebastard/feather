@@ -45,9 +45,18 @@ fn wanted(name: &str) -> bool { name != "BTRoblox" || folder().join(name).exists
 pub fn update() {
     let tmp = folder().join(format!("download-{}", std::process::id()));
     for (name, from) in KNOWN.iter().filter(|k| wanted(k.0)) { let _ = fs::remove_dir_all(&tmp); if fs::create_dir_all(&tmp).is_ok() { fetch(name, from, &tmp); } }
-    let _ = fs::remove_dir_all(&tmp);
+    let _ = fs::remove_dir_all(&tmp); if finder().is_some() || crate::settings::Prefs::load().film { get_finder(); }
     // One that did not arrive is tried again at the next start, not tomorrow.
     if KNOWN.iter().filter(|k| wanted(k.0)).all(|k| [folder(), folder().join("ready")].iter().any(|d| d.join(k.0).join("manifest.json").exists())) { let _ = fs::write(folder().join("checked.txt"), ""); }
+}
+/// yt-dlp, which finds the address of a YouTube video for the small player.
+pub fn finder() -> Option<PathBuf> { Some(home().join("finder").join("yt-dlp.exe")).filter(|p| p.exists()) }
+pub fn get_finder() -> Option<()> {
+    let tmp = home().join(format!("finder-{}", std::process::id())); let _ = fs::remove_dir_all(&tmp); fs::create_dir_all(&tmp).ok()?;
+    let done = (|| { let (file, zip, new) = (tmp.join("answer"), tmp.join("file.zip"), tmp.join("new")); get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", &file)?; let j = fs::read_to_string(&file).ok()?; let tag = value(&j, "tag_name")?; let to = home().join("finder"); if fs::read_to_string(to.join("version.txt")).is_ok_and(|v| v == tag) { return None; }
+        let (url, sum) = asset(&j, "/yt-dlp_win.zip")?; if !url.starts_with("https://github.com/yt-dlp/yt-dlp/releases/download/") { return None; } get(&url, &zip)?; if sha256(&fs::read(&zip).ok()?) != sum { return None; }
+        fs::create_dir(&new).ok()?; if !tool("tar.exe").arg("-xf").arg(&zip).arg("-C").arg(&new).status().ok()?.success() { return None; } fs::write(new.join("version.txt"), tag).ok()?; let old = tmp.join("old"); if to.exists() { fs::rename(&to, &old).ok()?; } if fs::rename(&new, &to).is_err() { let _ = fs::rename(&old, &to); return None; } Some(()) })();
+    let _ = fs::remove_dir_all(&tmp); done
 }
 /// True when the check is due; the caller then looks for a new Feather too.
 pub fn update_daily() -> bool {

@@ -8,6 +8,8 @@ use windows::{core::{Result, *}, Win32::{Foundation::POINT, System::Com::CoTaskM
 #[derive(Clone)]
 pub struct View { pub ctl: ICoreWebView2Controller, pub web: ICoreWebView2 }
 pub struct Opener { args: ICoreWebView2NewWindowRequestedEventArgs, wait: ICoreWebView2Deferral }
+/// No page comes for this link. The one it is on waits for this answer.
+impl Opener { pub fn decline(self) { unsafe { let _ = self.args.SetHandled(true); let _ = self.wait.Complete(); } } }
 
 /// Seconds a tab stays awake after it was last looked at; the variable is for tests.
 fn awake() -> u64 { std::env::var("FEATHER_AWAKE").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| app(|a| a.prefs.sleep)) }
@@ -27,6 +29,7 @@ fn tab<R>(id: u64, f: impl FnOnce(&mut Tab) -> R) -> Option<R> { app(|a| a.all_m
 pub fn view(id: u64) -> Option<View> { tab(id, |t| t.view.clone()).flatten() }
 
 pub fn wake(id: u64) {
+    if tab(id, |t| t.film.is_some()) == Some(true) || tab(id, |t| t.view.is_none().then(|| t.url.clone())).flatten().is_some_and(|u| crate::film::open(id, &u)) { return; }
     if tab(id, |t| if t.view.is_some() || t.waking { true } else { t.waking = true; false }) != Some(false) { return; }
     match app(|a| a.env.clone()) { Some(e) => open(&e, id), None => start() }
 }
@@ -101,7 +104,7 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         let Some(w) = w else { return Ok(()) };
         let (url, back, fwd) = (take(|p| w.Source(p)), flag(|p| w.CanGoBack(p)), flag(|p| w.CanGoForward(p)));
         let own = tab(id, |t| t.url.starts_with("web:") && url == "about:blank").unwrap_or(true);
-        if !own && !url.is_empty() { tab(id, |t| { t.trail.moved(&url, back, fwd); if t.url.split('/').nth(2) != url.split('/').nth(2) { t.icon = None; } t.url = url; }); crate::address(); app(|a| a.dirty = true); }
+        if !own && !url.is_empty() { tab(id, |t| { t.trail.moved(&url, back, fwd); if t.url.split('/').nth(2) != url.split('/').nth(2) { t.icon = None; } t.url = url; }); crate::address(); app(|a| a.dirty = true); film(id, &take(|p| w.Source(p))); }
         fit(id); redraw(); Ok(())
     })), &mut token)?;
     web.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
@@ -109,7 +112,7 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         Ok(())
     })), &mut token)?;
     web.add_NavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |w, a| { let _w = crate::of_tab(id);
-        if let (Some(w), Some(a)) = (&w, &a) { if let Some(to) = light_youtube(&take(|p| a.Uri(p))) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } if let Some(to) = plain(&take(|p| a.Uri(p))).filter(|_| tab(id, |t| t.plain.replace(Instant::now()).is_none_or(|x| x.elapsed().as_secs() > 20)) == Some(true)) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } darken(w, &take(|p| a.Uri(p))); }
+        if let (Some(w), Some(a)) = (&w, &a) { if film(id, &take(|p| a.Uri(p))) { return a.SetCancel(true); } if let Some(to) = light_youtube(&take(|p| a.Uri(p))) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } if let Some(to) = plain(&take(|p| a.Uri(p))).filter(|_| tab(id, |t| t.plain.replace(Instant::now()).is_none_or(|x| x.elapsed().as_secs() > 20)) == Some(true)) { a.SetCancel(true)?; return w.Navigate(&HSTRING::from(to)); } darken(w, &take(|p| a.Uri(p))); }
         if let Some(v) = view(id) { behind(&v.ctl, true); } crate::later(crate::Later::Do(Box::new(move || crate::hide_offer(id)))); tab(id, |t| { t.dialogs = 0; t.loading = true; t.capture = false; }); redraw(); Ok(())
     })), &mut token)?;
     if let Ok(w) = web.cast::<ICoreWebView2_2>() { w.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |web2, _| { let _w = crate::of_tab(id); if let Some(v) = view(id) { behind(&v.ctl, false); } if let Some(p) = tab(id, |t| t.place.clone().filter(|p| p.url == t.url)).flatten() { put(web2.as_ref(), &p); } crate::later(crate::Later::Do(Box::new(move || { crate::later_in(90, move || crate::unveil(id)); crate::uncover(id, 600); }))); Ok(()) })), &mut token)?; }
@@ -311,6 +314,8 @@ pub fn memory() -> u64 { unsafe {
 fn plain(url: &str) -> Option<String> {
     let q = url.strip_prefix("https://www.google.com/search?")?.split('#').next()?; let has = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)); if !app(|a| a.prefs.plain) || has("sei=").is_none() || has("udm=").is_some() || has("tbm=").is_some() { return None; } Some(store::google(has("q=").filter(|q| !q.is_empty())?))
 }
+/// A video for the small player: it takes over as soon as this event is through.
+fn film(id: u64, url: &str) -> bool { crate::film::passed(id, url); let on = crate::film::wanted(id, url); if on { let url = url.to_string(); crate::later(crate::Later::Do(Box::new(move || { crate::film::open(id, &url); }))); } on }
 /// The same YouTube page on the mobile site, which needs about half the memory.
 fn light_youtube(url: &str) -> Option<String> {
     if !app(|a| a.prefs.youtube) { return None; } let to = mobile(url)?;
@@ -325,7 +330,7 @@ fn mobile(url: &str) -> Option<String> {
     (first.is_empty() || first.starts_with('@') || ["watch", "shorts", "results", "playlist", "feed", "channel", "c", "user", "live"].contains(&first)).then(|| format!("https://m.youtube.com/{path}?{}{at}", keep.join("&")))
 }
 pub fn go(id: u64, url: &str) {
-    photo::hide(Some(id)); tab(id, |t| { t.url = url.into(); t.place = None; });
+    crate::film::end(id); photo::hide(Some(id)); tab(id, |t| { t.url = url.into(); t.place = None; });
     match view(id) { Some(v) => { layout(); load(&v, url) } None => wake(id) }
 }
 pub fn travel(id: u64, by: isize) {

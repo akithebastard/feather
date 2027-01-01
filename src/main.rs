@@ -3,7 +3,7 @@
 mod addons;
 mod backup;
 mod bubble;
-mod engine;
+mod engine; mod film;
 mod icon;
 mod import;
 mod pages;
@@ -32,10 +32,10 @@ pub struct Tab {
     pub id: u64, pub url: String, pub title: String, pub view: Option<View>, pub waking: bool, pub seen: Instant, pub place: Option<Place>, pub trail: store::Trail,
     pub loading: bool, pub audio: bool, pub muted: bool, pub capture: bool, pub stay: bool, pub pin: bool, pub icon: Option<icon::Icon>, pub opener: Option<Opener>, pub tried: bool, pub retry: bool,
     /// Opened by a site, so an empty address is its page and not our start page.
-    pub site: bool, pub broken: Option<String>, pub away: Option<Instant>, pub plain: Option<Instant>, /** Opened again after a sleep and there. */ pub back: bool, pub dialogs: u32, pub script: String, pub finder: Option<ICoreWebView2Find>, who: Option<(String, String)>, sent: Option<(String, String, String, Instant)>,
+    pub site: bool, pub broken: Option<String>, /** The small player, when it shows a video instead of a page. */ pub film: Option<film::Player>, /** The video whose real page was asked for. */ pub page: Option<String>, pub away: Option<Instant>, pub plain: Option<Instant>, /** Opened again after a sleep and there. */ pub back: bool, pub dialogs: u32, pub script: String, pub finder: Option<ICoreWebView2Find>, who: Option<(String, String)>, sent: Option<(String, String, String, Instant)>,
 }
 impl Tab {
-    fn new(id: u64, url: &str, title: &str, slept: bool) -> Tab { Tab { id, url: url.into(), title: title.into(), view: None, waking: false, seen: Instant::now(), place: None, trail: store::Trail { slept, ..Default::default() }, loading: false, audio: false, muted: false, capture: false, stay: false, pin: false, icon: None, opener: None, tried: false, retry: false, site: false, broken: None, away: None, plain: None, back: false, dialogs: 0, script: String::new(), finder: None, who: None, sent: None } }
+    fn new(id: u64, url: &str, title: &str, slept: bool) -> Tab { Tab { id, url: url.into(), title: title.into(), view: None, waking: false, seen: Instant::now(), place: None, trail: store::Trail { slept, ..Default::default() }, loading: false, audio: false, muted: false, capture: false, stay: false, pin: false, icon: None, opener: None, tried: false, retry: false, site: false, broken: None, film: None, page: None, away: None, plain: None, back: false, dialogs: 0, script: String::new(), finder: None, who: None, sent: None } }
     /// The start page, which needs no engine.
     pub fn home(&self) -> bool { self.url == HOME && !self.site }
 }
@@ -123,7 +123,7 @@ fn select_from(i: usize, closed: Option<View>) {
     hide_list(); photo::hide(None); if let Some(v) = app(|a| a.veil.take()) { lift(v); }
     let Some((old, from, id)) = app(|a| { if i >= a.tabs.len() { return None; } let from = a.tabs.get(a.at).map(|t| t.url.clone()).unwrap_or_default(); let old = a.tabs.get_mut(a.at).and_then(|t| { t.seen = Instant::now(); t.view.clone() }); a.at = i; a.tabs[i].seen = Instant::now(); a.dirty = true; a.typing = false; Some((old, from, a.tabs[i].id)) }) else { return }; let close = closed.is_some(); let old = closed.or(old);
     let ready = engine::view(id); let empty = app(|a| a.home() || a.hidden); // an empty tab needs no engine
-    if !empty { cover(id); }
+    film::put(); if !empty { cover(id); }
     if let Some(v) = old.filter(|v| close || ready.as_ref().is_none_or(|n| n.ctl != v.ctl)) {
         let shot = std::rc::Rc::new(std::cell::Cell::new(!close && !from.is_empty())); let v = Veil { view: v, to: id, close, shot: shot.clone() };
         if shot.get() { let w = v.view.clone(); photo::take(&v.view, &from, move || {
@@ -135,7 +135,7 @@ fn select_from(i: usize, closed: Option<View>) {
         else { if close { unsafe { let _ = v.view.web.cast::<ICoreWebView2_8>().and_then(|w| w.SetIsMuted(true)); } } app(|a| a.veil = Some(v)); later_in(if ready.is_some() { 90 } else { 1500 }, move || unveil(id)); }
     }
     if let Some(v) = &ready { engine::painted(v); }
-    if let Some(v) = ready { show(&v, true); layout(); if !empty { unsafe { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } } } else { layout(); if !empty { engine::wake(id); } }
+    if let Some(v) = ready { show(&v, true); layout(); if !empty { unsafe { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } } } else { layout(); if !empty { film::focus(); engine::wake(id); } }
     app(|a| a.typing = false); address(); redraw(); if app(|a| a.home() && a.full.is_none()) { focus_address(); }
 }
 fn show(v: &View, on: bool) { unsafe {
@@ -144,7 +144,7 @@ fn show(v: &View, on: bool) { unsafe {
 } }
 /// A tab that was put away shows its picture until its page is there again.
 fn cover(id: u64) {
-    let Some(url) = app(|a| a.tabs.iter().find(|t| t.id == id && t.trail.slept && !t.back && t.broken.is_none()).map(|t| t.url.clone())) else { return };
+    let Some(url) = app(|a| a.tabs.iter().find(|t| t.id == id && t.trail.slept && !t.back && t.broken.is_none() && t.film.is_none()).map(|t| t.url.clone())) else { return };
     if photo::show(id, &url) { later_in(6000, move || photo::hide(Some(id))); }
 }
 /// The page has come far enough to take over from its picture.
@@ -167,13 +167,13 @@ fn reopen() { if let Some((u, _)) = app(|a| a.closed.pop()) { new_tab(&u, None, 
 fn go(url: &str) { let id = app(|a| { a.typing = false; a.current().id }); hide_list(); engine::go(id, url); address(); if let Some(v) = engine::view(id) { unsafe { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } } redraw(); }
 fn reload(hard: bool) {
     let (id, busy, url) = app(|a| (a.current().id, a.current().loading, a.current().url.clone()));
-    let Some(v) = engine::view(id) else { return engine::wake(id) };
+    film::end(id); let Some(v) = engine::view(id) else { return engine::wake(id) };
     unsafe { let _ = if url.starts_with("web:") { engine::go(id, &url); Ok(()) } else if busy && !hard { v.web.Stop() } else { v.web.Reload() }; }
 }
 
 // ---- layout and painting ----
 pub fn layout() {
-    paper();
+    paper(); film::put();
     let (h, edit, view, full, home) = app(|a| (a.hwnd, a.edit, a.current().view.clone(), a.full.is_some(), a.home()));
     let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); }
     let top = if full { 0 } else { px(TABS + BAR) };
@@ -367,7 +367,7 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: us
                 VK_RETURN => { let s = typed(h); if !s.trim().is_empty() {
                     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0; let s = if ctrl && !s.contains(['.', ' ', '/']) { format!("www.{}.com", s.trim()) } else { s };
                     let url = store::to_url(&s); if GetKeyState(VK_MENU.0 as i32) < 0 { new_tab(&url, None, true, None); } else { go(&url); } } return LRESULT(0); }
-                VK_ESCAPE => { let open = app(|a| !a.hints.is_empty()); if open { hide_list(); } else { app(|a| a.typing = false); address(); let id = app(|a| a.current().id); if let Some(v) = engine::view(id) { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } } return LRESULT(0); }
+                VK_ESCAPE => { let open = app(|a| !a.hints.is_empty()); if open { hide_list(); } else { app(|a| a.typing = false); address(); film::focus(); let id = app(|a| a.current().id); if let Some(v) = engine::view(id) { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } } return LRESULT(0); }
                 VK_DOWN | VK_UP => { pick(if key == VK_DOWN { 1 } else { -1 }); return LRESULT(0); }
                 VK_A if GetKeyState(VK_CONTROL.0 as i32) < 0 => { SendMessageW(h, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))); return LRESULT(0); }
                 _ => {}
@@ -495,7 +495,7 @@ fn own(url: &str) { match app(|a| a.tabs.iter().position(|t| t.url == url)) { So
 // ---- commands ----
 /// True when the key was ours. `own`: pressed in our own window, not in the page.
 pub fn shortcut(key: u32, own: bool) -> bool {
-    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 }; let (ctrl, shift, alt) = (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU));
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 }; let (ctrl, shift, alt) = film::held().unwrap_or_else(|| (down(VK_CONTROL), down(VK_SHIFT), down(VK_MENU)));
     let (n, at, id) = app(|a| (a.tabs.len(), a.at, a.current().id)); let k = VIRTUAL_KEY(key as u16); if panel::menu_key(k) { return true; }
     if !own && app(|a| a.offer.is_some()) { match k { VK_ESCAPE => { hide_list(); return true; } VK_RETURN => if let Some(i) = app(|a| a.pick) { take_offer(i); return true; }, VK_DOWN | VK_UP => { let l = app(|a| { let n = a.offer.as_ref().map_or(1, |o| o.rows.len()); a.pick = Some(match a.pick { None => if k == VK_DOWN { 0 } else { n - 1 }, Some(p) => (p + if k == VK_DOWN { 1 } else { n - 1 }) % n }); a.list }); unsafe { let _ = InvalidateRect(Some(l), None, false); } return true; } _ => {} } }
     match (k, ctrl, shift, alt) {
@@ -521,7 +521,7 @@ pub fn shortcut(key: u32, own: bool) -> bool {
     true
 }
 fn star() { let (u, t) = app(|a| (a.current().url.clone(), a.current().title.clone())); if u != HOME { let on = store::toggle_bookmark(&u, &t); app(|a| a.starred = on); redraw(); } }
-fn mute(i: usize) { if let Some((v, on)) = app(|a| a.tabs.get_mut(i).map(|t| { t.muted = !t.muted; (t.view.clone(), t.muted) })) { if let Some(w) = v.and_then(|v| v.web.cast::<ICoreWebView2_8>().ok()) { unsafe { let _ = w.SetIsMuted(on); } } redraw(); } }
+fn mute(i: usize) { if let Some((id, on)) = app(|a| a.tabs.get(i).map(|t| (t.id, !t.muted))) { film::mute(id, on); } if let Some((v, on)) = app(|a| a.tabs.get_mut(i).map(|t| { t.muted = !t.muted; (t.view.clone(), t.muted) })) { if let Some(w) = v.and_then(|v| v.web.cast::<ICoreWebView2_8>().ok()) { unsafe { let _ = w.SetIsMuted(on); } } redraw(); } }
 pub fn fullscreen(on: bool) {
     let (h, was) = app(|a| (a.hwnd, a.full.is_some())); if on == was { return; }
     unsafe { if on {
@@ -614,6 +614,7 @@ fn set(id: u64, what: &str) {
         "setup" => app(|a| { a.prefs.set(k, v); a.prefs.save(); }),
         "setup-done" => { app(|a| { a.prefs.setup = 0; a.prefs.save(); }); new_tab(HOME, None, true, None); later(Later::Close(id)); }
         "addons" => addon_news(),
+        "film" => { app(|a| { a.prefs.set(k, v); a.prefs.save(); }); if v == "1" { get_addons(); } }
         "btroblox" => { app(|a| { a.prefs.btroblox = true; a.prefs.save(); }); get_addons(); if app(|a| a.current().url != WELCOME) { panel::tip("Adding BTRoblox\u{2026}", true); } addon_news(); }
         "feather-install" => again(Again::Update),
         "open" if v.starts_with("chrome-extension://") => { new_tab(v, None, true, None); }
@@ -630,7 +631,7 @@ fn addon_news() { let s = addons::states(app(|a| a.getting || a.adding > 0)); fo
 pub fn addon_in(name: &str) { if name == "BTRoblox" && !app(|a| a.all().any(|t| t.url == WELCOME)) { panel::tip("BTRoblox is added", true); } addon_news(); }
 fn apply() {
     store::ENGINE.store(app(|a| a.prefs.search), Ordering::Relaxed); store::PLAIN.store(app(|a| a.prefs.plain), Ordering::Relaxed); each(|| { look(); fonts(); layout();
-    for v in app(|a| a.tabs.iter().filter_map(|t| t.view.clone().map(|v| (t.id, v))).collect::<Vec<_>>()) { engine::dress(v.0, &v.1.web); } redraw(); });
+    for v in app(|a| a.tabs.iter().filter_map(|t| t.view.clone().map(|v| (t.id, v))).collect::<Vec<_>>()) { engine::dress(v.0, &v.1.web); } film::dress(); redraw(); });
 }
 fn tab_menu(i: usize) {
     let Some((id, url, muted, stay, pin, n)) = app(|a| a.tabs.get(i).map(|t| (t.id, t.url.clone(), t.muted, t.stay, t.pin, a.tabs.len()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
@@ -714,7 +715,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         WM_ENTERSIZEMOVE => { app(|a| a.sizing = true); }
         WM_EXITSIZEMOVE => { app(|a| a.sizing = false); layout(); redraw(); }
         WM_MOVE => { hide_list(); bubble::hide(); panel::place_cards(); panel::tip("", true); let v = app(|a| a.current().view.clone()); if let Some(v) = v { let _ = v.ctl.NotifyParentWindowPositionChanged(); } }
-        WM_SETFOCUS => { if app(|a| a.home() && a.full.is_none()) { focus_address(); return LRESULT(0); } let v = app(|a| a.current().view.clone()); if let Some(v) = v { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } return LRESULT(0); }
+        WM_SETFOCUS => { if app(|a| a.home() && a.full.is_none()) { focus_address(); return LRESULT(0); } if film::focus() { return LRESULT(0); } let v = app(|a| a.current().view.clone()); if let Some(v) = v { let _ = v.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } return LRESULT(0); }
         WM_MOUSEMOVE => {
             let far = px(24); if app(|a| a.drag.is_some()) && (x < -far || x > c.right + far || y < -far || y > px(TABS) + far) { tear(); return LRESULT(0); }
             let now = app(|a| { let n = hit(a, x, y, c.right); let mut moved = false;
@@ -757,6 +758,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             match (w.0, app(|a| a.fresh.clone())) { (0, Some(v)) => if ask(&format!("Feather {v} is ready"), "Update now? Feather restarts and your tabs come back.", "Update now", "Later") { again(Again::Update); }, (1, _) => tell("You have the newest version."), (3, _) => tell("Feather has no download page yet, so there is nothing to check."), _ => tell("Could not check for updates. Is the internet working?") } return LRESULT(0);
         }
         WM_LATER => { run_later(); return LRESULT(0); }
+        film::TELL => { film::heard(w.0, l.0); return LRESULT(0); }
         WM_COPYDATA => { let d = &*(l.0 as *const COPYDATASTRUCT); let s = if d.lpData.is_null() { vec![] } else { std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2).to_vec() }; if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); let u = String::from_utf16_lossy(&s); let kept = if u.is_empty() { app(|a| std::mem::take(&mut a.kept)) } else { vec![] };
             if !kept.is_empty() { let (tabs, at) = app(|a| { let mut v: Vec<Tab> = kept.into_iter().map(|k| { a.next += 1; Tab { pin: k.2, ..Tab::new(a.next, &k.0, &k.1, true) } }).collect(); a.next += 1; v.push(Tab::new(a.next, HOME, "", false)); let n = v.len() - 1; (v, n) }); open_window(|| tabs, at, None); return LRESULT(1); }
             new_tab(&if u.is_empty() { HOME.to_string() } else { store::to_url(&u) }, None, true, None); return LRESULT(1); }
@@ -853,6 +855,7 @@ fn old_name() { unsafe { while [w!("Wraith"), w!("WraithPrivate")].iter().any(|c
 
 fn main() -> Result<()> { unsafe {
     let mut args: Vec<String> = std::env::args().skip(1).collect(); if args.first().is_some_and(|a| a == "--update-addons") { addons::update(); return Ok(()); }
+    if args.first().is_some_and(|a| a == "--film") { film::run(&args[1..]); return Ok(()); }
     if args.first().is_some_and(|a| a == "--update") { std::process::exit(addons::update_self()); }
     let private = args.first().is_some_and(|a| a == "--private"); if private { args.remove(0); }
     let url = args.into_iter().next().unwrap_or_default(); let home = store::home(); if std::env::var_os("FEATHER_DATA").is_none() { old_name(); } let _ = std::fs::create_dir_all(&home);

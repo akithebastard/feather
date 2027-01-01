@@ -11,6 +11,7 @@ fn left(rest: i64, speed: f64) -> Option<String> { if rest <= 0 || speed < 1024.
 fn status(d: &Down) -> String {
     let got = if d.all > 0 { format!("{} of {}", size(d.size), size(d.all)) } else { size(d.size) };
     match d.state {
+        0 if d.full() && d.end > 0 => "Unknown file. Click to keep or delete it".into(), 0 if d.full() => format!("{}  ·  checking if it is safe", size(d.size)),
         0 => { let mut s = got; if d.speed > 0.0 { s += &format!("  ·  {}/s", size(d.speed as i64)); if let Some(t) = left(d.all - d.size, d.speed) { s += &format!("  ·  {t} left"); } } s }
         1 if std::path::Path::new(&d.path).exists() => format!("Done {}", clock(d.end)), 1 => "Moved or deleted".into(), 3 => "Cancelled".into(), 4 => format!("Paused  ·  {got}"), 5 => "Cut off  ·  goes on by itself".into(), _ => "Did not finish".into() }
 }
@@ -24,7 +25,7 @@ fn clock(t: u64) -> String { unsafe {
 /// The picture Windows shows for such a file, or the program's own once it is there.
 fn picture(path: &str, there: bool) -> HICON { let mut i = SHFILEINFOW::default(); unsafe { SHGetFileInfoW(&HSTRING::from(if there { path } else { name_of(path) }), FILE_ATTRIBUTE_NORMAL, Some(&mut i), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON | if there { SHGFI_FLAGS(0) } else { SHGFI_USEFILEATTRIBUTES }); } i.hIcon }
 /// What the two buttons of a row do, with their pictures.
-fn buttons(d: &Down) -> [(&'static str, &'static str); 2] { match d.state { 0 => [("dl-pause", "\u{E769}"), ("dl-stop", "\u{E711}")], 4 | 5 => [("dl-go", "\u{E768}"), ("dl-stop", "\u{E711}")], 1 if std::path::Path::new(&d.path).exists() => [("dl-show", "\u{E838}"), ("dl-drop", "\u{E711}")], _ => [("dl-again", "\u{E72C}"), ("dl-drop", "\u{E711}")] } }
+fn buttons(d: &Down) -> [(&'static str, &'static str); 2] { match d.state { 0 if d.full() => [("dl-keep", "\u{E7BA}"), ("dl-stop", "\u{E711}")], 0 => [("dl-pause", "\u{E769}"), ("dl-stop", "\u{E711}")], 4 | 5 => [("dl-go", "\u{E768}"), ("dl-stop", "\u{E711}")], 1 if std::path::Path::new(&d.path).exists() => [("dl-show", "\u{E838}"), ("dl-drop", "\u{E711}")], _ => [("dl-again", "\u{E72C}"), ("dl-drop", "\u{E711}")] } }
 /// The ones shown: those still going first, then the newest.
 fn shown(a: &App) -> Vec<&Down> { let mut v: Vec<&Down> = a.downs.iter().collect(); v.sort_by_key(|d| (!d.open(), std::cmp::Reverse(d.id))); v.truncate(4); v }
 fn button(row: usize, i: usize, w: i32) -> RECT { let (x, y) = (w - px(84) + px(36) * i as i32, px(TOP + ROW * row as i32 + 16)); RECT { left: x, top: y, right: x + px(34), bottom: y + px(34) } }
@@ -49,11 +50,11 @@ pub fn show(brief: bool) { unsafe {
 pub fn refresh() { if let Some(brief) = app(|a| a.bubble.as_ref().map(|b| b.until.is_some())) { show(brief); } }
 pub fn hide() { if let Some(b) = app(|a| a.bubble.take()) { unsafe { let _ = DestroyWindow(b.hwnd); for i in b.icons { let _ = DestroyIcon(i.2); } } } }
 pub fn toggle() { if app(|a| a.bubble.is_some()) { hide() } else { show(false) } }
-fn act(what: &str, id: u64) { down_do(what, id); if what == "dl-open" || what == "dl-show" || app(|a| a.downs.is_empty()) { hide(); } else { refresh(); } }
+fn act(what: &str, id: u64) { down_do(what, id); if what == "dl-open" || what == "dl-show" || what == "dl-keep" || app(|a| a.downs.is_empty()) { hide(); } else { refresh(); } }
 /// The right-click menu of a row: its two buttons in words.
 fn menu(id: u64) {
     let now = || app(|a| a.downs.iter().find(|d| d.id == id).map(buttons)); let Some(all) = now() else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
-    let word = |k: &str| match k { "dl-pause" => "Pause", "dl-go" => "Continue", "dl-stop" => "Cancel", "dl-show" => "Show in folder", "dl-again" => "Download again", _ => "Remove from list" };
+    let word = |k: &str| match k { "dl-pause" => "Pause", "dl-keep" => "Keep or delete", "dl-go" => "Continue", "dl-stop" => "Cancel", "dl-show" => "Show in folder", "dl-again" => "Download again", _ => "Remove from list" };
     let i = popup(&all.iter().enumerate().map(|(i, b)| (i + 1, format!("{}{}", b.1, word(b.0)))).collect::<Vec<_>>(), p); unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32); } // the click was the menu's, so it does not close the list
     // It may have ended while the menu was open.
     if let Some(b) = i.checked_sub(1).map(|i| all[i].0).filter(|b| now().is_some_and(|n| n.iter().any(|x| x.0 == *b))) { act(b, id); }
@@ -78,7 +79,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         WM_MOUSEMOVE => { if app(|a| { let x = hit(a, l, r.right); a.bubble.as_mut().is_some_and(|b| std::mem::replace(&mut b.hot, x) != x) }) { let _ = InvalidateRect(Some(h), None, false); } let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t); }
         WM_MOUSELEAVE => { app(|a| if let Some(b) = &mut a.bubble { b.hot = None }); let _ = InvalidateRect(Some(h), None, false); }
         WM_LBUTTONUP => {
-            let Some((what, id)) = app(|a| { let (row, b) = hit(a, l, r.right)?; Some(shown(a).get(row).map_or(("all", 0), |d| (if b < 2 { buttons(d)[b].0 } else if d.state == 1 { "dl-open" } else { "" }, d.id))) }) else { return LRESULT(0) };
+            let Some((what, id)) = app(|a| { let (row, b) = hit(a, l, r.right)?; Some(shown(a).get(row).map_or(("all", 0), |d| (if b < 2 { buttons(d)[b].0 } else if d.state == 1 { "dl-open" } else if d.full() { "dl-keep" } else { "" }, d.id))) }) else { return LRESULT(0) };
             match what { "" => {} "all" => later(Later::Do(Box::new(|| { hide(); own("web:downloads"); }))), _ => later(Later::Do(Box::new(move || act(what, id)))) }
         }
         WM_RBUTTONUP => if let Some(id) = app(|a| { let (row, _) = hit(a, l, r.right)?; shown(a).get(row).map(|d| d.id) }) { later(Later::Do(Box::new(move || menu(id)))); },

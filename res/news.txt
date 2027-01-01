@@ -1,3 +1,5 @@
+1.0.13
+	A download no longer hangs at 0 B/s when Microsoft does not know the file. Feather now asks whether to keep or delete it.
 1.0.12
 	After an update Feather comes back in front instead of behind your other windows.
 1.0.11

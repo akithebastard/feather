@@ -190,9 +190,13 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         if tab(id, |t| t.muted) == Some(true) { w.SetIsMuted(true)?; }
     }
     if let Ok(w) = web.cast::<ICoreWebView2_4>() {
+        if let Ok(w) = web.cast::<ICoreWebView2_9>() { let mut token = 0; w.add_IsDefaultDownloadDialogOpenChanged(&IsDefaultDownloadDialogOpenChangedEventHandler::create(Box::new(move |w, _| {
+            if let Some(w) = w.filter(|_| !ASKING.replace(false)) { let w = w.cast::<ICoreWebView2_9>()?; let mut open = BOOL(0); w.IsDefaultDownloadDialogOpen(&mut open)?; if open.as_bool() { w.CloseDefaultDownloadDialog()?; } } Ok(())
+        })), &mut token)?; }
         w.add_DownloadStarting(&DownloadStartingEventHandler::create(Box::new(move |_, a| { let _w = crate::of_tab(id);
-            let Some(a) = a else { return Ok(()) }; a.SetHandled(true)?; tab(id, |t| t.away = Some(Instant::now()));
+            let Some(a) = a else { return Ok(()) }; tab(id, |t| t.away = Some(Instant::now()));
             let (op, path) = (a.DownloadOperation()?, take(|p| a.ResultFilePath(p))); let url = take(|p| op.Uri(p)); let mut token = 0; let (me, turn) = crate::down_new(&op, path, url, id); if turn > 0 { a.SetResultFilePath(&HSTRING::from(crate::down_path(me)))?; }
+            op.add_BytesReceivedChanged(&BytesReceivedChangedEventHandler::create(Box::new(move |d, _| { if let Some(d) = d { let (mut n, mut all) = (0, 0); d.BytesReceived(&mut n)?; d.TotalBytesToReceive(&mut all)?; if all > 0 && n >= all { crate::down_full(me, all); } } Ok(()) })), &mut token)?;
             op.add_StateChanged(&StateChangedEventHandler::create(Box::new(move |d, _| { let _w = crate::of_tab(id);
                 let mut s = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS; if let Some(d) = &d { d.State(&mut s)?; }
                 if let Some(d) = d.filter(|_| crate::down_is(me, turn)) { let mut n = 0; d.BytesReceived(&mut n)?; crate::down_state(me, if s == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED { 1 } else if s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS { 0 } else {
@@ -365,6 +369,9 @@ fn zoom(url: &str, z: f64) {
     let host = panel::host(url); let text = app(|a| { if same(z, 1.0) { a.zoom.remove(&host); } else { a.zoom.insert(host.clone(), z); } (!a.private).then(|| a.zoom.iter().map(|(h, z)| format!("{h}\t{z:.3}\n")).collect::<String>()) });
     if let Some(t) = text { store::replace("zoom.txt", &t); } for id in app(|a| a.all().filter(|t| t.view.is_some() && panel::host(&t.url) == host).map(|t| t.id).collect::<Vec<_>>()) { fit(id); }
 }
+thread_local! { static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// The engine's own list of downloads: the only place where it asks whether to keep a file it does not trust.
+pub fn ask_keep(id: u64, open: bool) { if let Some(w) = view(id).and_then(|v| v.web.cast::<ICoreWebView2_9>().ok()) { ASKING.set(open); let _ = unsafe { if open { w.OpenDefaultDownloadDialog() } else { w.CloseDefaultDownloadDialog() } }; } }
 pub fn zoom_back(id: u64) { if let Some(url) = tab(id, |t| t.url.clone()) { zoom(&url, 1.0); } }
 pub fn zooms(text: &str) -> std::collections::HashMap<String, f64> { text.lines().filter_map(|l| { let (h, z) = l.split_once('\t')?; Some((h.to_string(), z.parse().ok().filter(|z| (0.2..=5.0).contains(z))?)) }).collect() }
 

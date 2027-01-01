@@ -1,6 +1,6 @@
 [package]
 name = "feather-setup"
-version = "1.0.12"
+version = "1.0.13"
 edition = "2021"
 
 [dependencies]

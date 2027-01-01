@@ -40,7 +40,7 @@ impl Tab {
     pub fn home(&self) -> bool { self.url == HOME && !self.site }
 }
 pub struct Down { pub id: u64, pub path: String, pub url: String, pub size: i64, /** 0 running, 1 done, 2 failed, 3 cancelled, 4 paused, 5 goes on by itself soon. */ pub state: u8, op: Option<ICoreWebView2DownloadOperation>, tab: u64, tries: u32, /** Whole size, bytes a second, and what that was measured from. */ all: i64, speed: f64, was: i64, at: Instant, /** How far it was at the last cut. */ cut: i64, /** Which of the engine's objects for it this is. */ turn: u32, /** The ones before it: letting go of them early silences the new one. */ past: Vec<ICoreWebView2DownloadOperation>, /** When it was done, in Windows' own count; 0 = not known. */ end: u64 }
-impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) -> bool { [0, 4, 5].contains(&self.state) && self.op.is_some() } }
+impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) -> bool { [0, 4, 5].contains(&self.state) && self.op.is_some() } /** All here; the engine still checks it, or (`end` is 1 then) waits for a yes to a file it does not know. */ pub fn full(&self) -> bool { self.state == 0 && self.all > 0 && self.size >= self.all } }
 /// Work that must not run inside an engine callback.
 pub enum Later { Close(u64), Crashed(u64), Lost, Set(u64, String), Do(Box<dyn FnOnce()>) }
 
@@ -450,11 +450,14 @@ pub fn down_state(id: u64, state: u8, size: i64) { later(Later::Do(Box::new(move
         if state != 0 { if size > d.cut { d.tries = 0; } d.cut = size; } d.size = size; // further than at the last cut: the waits start short again
         let state = match state { 5 | 6 if d.state == 3 => 3, 6 if d.tries >= 5 => 4, 5 | 6 => 5, s => s }; if !(d.state == 3 && state != 1) { d.state = state; } if d.state == 5 { d.tries += 1; } if d.state == 1 { d.end = bubble::now(); }
         if !d.open() { d.op = None; d.past.clear(); } (d.path.clone(), d.state, d.tries) })) else { return };
+    if state != 0 { let t = app(|a| a.downs.iter().find(|d| d.id == id).map_or(0, |d| d.tab)); engine::ask_keep(t, false); }
     save_downs(); each(redraw); if state == 1 || state == 2 || (state == 5 && tries == 1) { bubble::show(true); } else { bubble::refresh(); }
     // Over a video in full screen only a line of text.
     if app(|a| a.full.is_some()) && state == 1 { panel::tip(&format!("Downloaded {}", name_of(&path)), true); }
     match state { 5 => { later_in(wait(tries) * 1000, move || go_on(id)); } _ => {} }
 }))); }
+/// The last byte is in. Checking a big file takes seconds; one that is still not done after that waits for an answer.
+pub fn down_full(id: u64, all: i64) { later(Later::Do(Box::new(move || { if app(|a| a.downs.iter_mut().find(|d| d.id == id && !d.full()).map(|d| { d.size = all; d.all = all; d.full() })) == Some(true) { later_in(12_000, move || if app(|a| a.downs.iter_mut().find(|d| d.id == id && d.full()).map(|d| d.end = 1)).is_some() { bubble::show(false); }); } }))); }
 fn wait(tries: u32) -> u32 { [2, 5, 10, 20, 40, 60][tries.clamp(1, 6) as usize - 1] }
 fn go_on(id: u64) { if let Some(o) = app(|a| a.downs.iter().find(|d| d.id == id && d.state == 5).and_then(|d| Some((d.op.clone()?, d.size)))) { if unsafe { o.0.Resume() }.is_err() { down_state(id, 6, o.1); } } }
 fn down_do(what: &str, id: u64) {
@@ -462,6 +465,7 @@ fn down_do(what: &str, id: u64) {
     unsafe { match what {
         "dl-open" => if std::path::Path::new(&path).exists() { open(&HSTRING::from(&path), PCWSTR::null()) }, "dl-show" => { let p = HSTRING::from(format!("/select,\"{path}\"")); open(&HSTRING::from("explorer.exe"), PCWSTR(p.as_ptr())) }
         "dl-stop" => { set(3); if let Some(o) = op { let _ = o.Cancel(); } app(|a| if let Some(d) = a.downs.iter_mut().find(|d| d.id == id) { d.op = None; }); } "dl-pause" => if let Some(o) = op { if o.Pause().is_ok() { set(4) } }, "dl-go" => if let Some(o) = op { if o.Resume().is_ok() { set(0) } },
+        "dl-keep" => { let t = app(|a| a.downs.iter().find(|d| d.id == id).map_or(0, |d| d.tab)); let _w = of_tab(t); if let Some(i) = app(|a| a.tabs.iter().position(|x| x.id == t)) { select(i); } later_in(300, move || engine::ask_keep(t, true)); } // the box only shows over its own tab
         "dl-again" => { app(|a| a.downs.retain(|d| d.id != id)); go_quiet(&url); } _ => { app(|a| a.downs.retain(|d| d.id != id || d.open())); } } } save_downs(); redraw();
 }
 /// Fetches a file again without leaving the list.

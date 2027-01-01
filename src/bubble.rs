@@ -49,6 +49,15 @@ pub fn show(brief: bool) { unsafe {
 pub fn refresh() { if let Some(brief) = app(|a| a.bubble.as_ref().map(|b| b.until.is_some())) { show(brief); } }
 pub fn hide() { if let Some(b) = app(|a| a.bubble.take()) { unsafe { let _ = DestroyWindow(b.hwnd); for i in b.icons { let _ = DestroyIcon(i.2); } } } }
 pub fn toggle() { if app(|a| a.bubble.is_some()) { hide() } else { show(false) } }
+fn act(what: &str, id: u64) { down_do(what, id); if what == "dl-open" || what == "dl-show" || app(|a| a.downs.is_empty()) { hide(); } else { refresh(); } }
+/// The right-click menu of a row: its two buttons in words.
+fn menu(id: u64) {
+    let now = || app(|a| a.downs.iter().find(|d| d.id == id).map(buttons)); let Some(all) = now() else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
+    let word = |k: &str| match k { "dl-pause" => "Pause", "dl-go" => "Continue", "dl-stop" => "Cancel", "dl-show" => "Show in folder", "dl-again" => "Download again", _ => "Remove from list" };
+    let i = popup(&all.iter().enumerate().map(|(i, b)| (i + 1, format!("{}{}", b.1, word(b.0)))).collect::<Vec<_>>(), p); unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32); } // the click was the menu's, so it does not close the list
+    // It may have ended while the menu was open.
+    if let Some(b) = i.checked_sub(1).map(|i| all[i].0).filter(|b| now().is_some_and(|n| n.iter().any(|x| x.0 == *b))) { act(b, id); }
+}
 
 pub unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let _w = enter(h);
@@ -70,10 +79,11 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         WM_MOUSELEAVE => { app(|a| if let Some(b) = &mut a.bubble { b.hot = None }); let _ = InvalidateRect(Some(h), None, false); }
         WM_LBUTTONUP => {
             let Some((what, id)) = app(|a| { let (row, b) = hit(a, l, r.right)?; Some(shown(a).get(row).map_or(("all", 0), |d| (if b < 2 { buttons(d)[b].0 } else if d.state == 1 { "dl-open" } else { "" }, d.id))) }) else { return LRESULT(0) };
-            match what { "" => {} "all" => later(Later::Do(Box::new(|| { hide(); own("web:downloads"); }))), _ => later(Later::Do(Box::new(move || { down_do(what, id); if what == "dl-open" || what == "dl-show" || app(|a| a.downs.is_empty()) { hide(); } else { refresh(); } }))) }
+            match what { "" => {} "all" => later(Later::Do(Box::new(|| { hide(); own("web:downloads"); }))), _ => later(Later::Do(Box::new(move || act(what, id)))) }
         }
+        WM_RBUTTONUP => if let Some(id) = app(|a| { let (row, _) = hit(a, l, r.right)?; shown(a).get(row).map(|d| d.id) }) { later(Later::Do(Box::new(move || menu(id)))); },
         WM_TIMER => {
-            let mut p = POINT::default(); let _ = GetCursorPos(&mut p); let mut f = RECT::default(); let _ = GetWindowRect(h, &mut f); let over = inside(&f, p.x, p.y);
+            let mut p = POINT::default(); let _ = GetCursorPos(&mut p); let mut f = RECT::default(); let _ = GetWindowRect(h, &mut f); let over = inside(&f, p.x, p.y) || app(|a| a.menu.is_some());
             let Some((owner, front, until)) = app(|a| a.bubble.as_ref().map(|b| (a.hwnd, b.front, b.until))) else { return LRESULT(0) }; let key = GetAsyncKeyState(VK_LBUTTON.0 as i32); let mut c = RECT::default(); let _ = GetClientRect(owner, &mut c); let mut q = p; let _ = ScreenToClient(owner, &mut q);
             let gone = match until { Some(_) if over => { app(|a| if let Some(b) = &mut a.bubble { b.until = Some(Instant::now() + std::time::Duration::from_secs(2)); }); false } Some(t) => Instant::now() > t, None => (key != 0 && !over && !inside(&place(Hit::Down, c.right), q.x, q.y)) || GetForegroundWindow() != front };
             if gone { later(Later::Do(Box::new(hide))); } else if app(|a| a.downs.iter().any(|d| d.state == 0)) { measure(); let _ = InvalidateRect(Some(h), None, false); }

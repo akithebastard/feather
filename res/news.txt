@@ -1,3 +1,7 @@
+1.1.1
+	A volume slider in the small YouTube player.
+	Bookmarks can be edited: name, address and icon. Press the pencil on the Bookmarks page, or right-click one in the bar.
+	Memory in use, in the menu, now counts the small player too. It was left out before.
 1.1.0
 	New: a small YouTube player that needs a fraction of the memory, with suggestions, comments and likes. Turn it on in Settings, Search and sites; it says there what you give up.
 	Bookmarks bar: on new tabs, always, or never (Settings, General).

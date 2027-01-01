@@ -3,7 +3,7 @@
 use crate::store::home;
 use std::{fs, path::PathBuf};
 
-const FILES: [&str; 5] = ["bookmarks.txt", "settings.txt", "history.txt", "session.txt", "passwords.dat"];
+const FILES: [&str; 6] = ["bookmarks.txt", "mark-icons.txt", "settings.txt", "history.txt", "session.txt", "passwords.dat"];
 /// What was there just before a backup was put back.
 pub const BEFORE: &str = "before the last restore";
 

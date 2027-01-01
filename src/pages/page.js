@@ -38,6 +38,18 @@ function downloads(text) { let again = false; for (const l of text.split('\n').f
   r.querySelector('.bar i').style.width = +all > 0 ? got / all * 100 + '%' : '30%';
   r.querySelector('.s').textContent = [size(got) + (+all > 0 ? ' of ' + size(all) : ''), (size(speed) || '0 B') + '/s', speed > 1023 && +all > 0 && (s => s > 90 ? Math.round(s / 60) + ' min left' : Math.ceil(s) + ' s left')((all - got) / speed)].filter(Boolean).join('  ·  '); } if (again && !left) { left = true; say('go', 'web:downloads'); } }
 // Passwords.
+// Bookmarks: name, address and picture of one of them.
+const marks = document.getElementById('marks'); if (marks) {
+  const form = document.getElementById('mark'), [name, url, file] = $('input', form), face = $('.ic', form)[0], id = x => document.getElementById(x); let old, icon, host;
+  const look = src => { const i = el('img'); i.src = src; i.alt = ''; face.replaceChildren(i); }, close = () => { form.hidden = true; };
+  const edit = b => { old = b.dataset.u; icon = ''; host = b.closest('.r'); name.value = b.dataset.n; url.value = old; face.replaceChildren(...[...host.querySelector('.ic').childNodes].map(n => n.cloneNode(true))); id('plain').hidden = !b.dataset.own; host.after(form); form.hidden = false; form.scrollIntoView({ block: 'nearest' }); name.focus(); };
+  $('button[data-u]').forEach(b => b.onclick = e => { e.preventDefault(); edit(b); }); $('button[data-k=b-del]').forEach(b => b.addEventListener('click', () => { if (b.closest('.r') === host) close(); })); id('no').onclick = close;
+  id('pick').onclick = () => file.click(); id('plain').onclick = () => { icon = '-'; face.replaceChildren('•'); id('plain').hidden = true; };
+  file.onchange = () => { const f = file.files[0], i = new Image; file.value = ''; if (!f) return; i.src = URL.createObjectURL(f);
+    i.onload = () => { const c = el('canvas'), w = i.naturalWidth || 32, h = i.naturalHeight || 32, k = 32 / Math.max(w, h); c.width = c.height = 32; const d = c.getContext('2d'); d.imageSmoothingQuality = 'high'; d.drawImage(i, (32 - w * k) / 2, (32 - h * k) / 2, w * k, h * k); URL.revokeObjectURL(i.src); look(c.toDataURL()); icon = [...atob(c.toDataURL().split(',')[1])].map(x => x.charCodeAt(0).toString(16).padStart(2, '0')).join(''); id('plain').hidden = false; }; i.onerror = () => { face.replaceChildren('?'); }; };
+  id('yes').onclick = () => { if (url.value.trim()) say('b-save', [old, url.value, name.value, icon].join('\x1f')); else url.focus(); }; form.onkeydown = e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') id('yes').click(); if (e.key === 'Escape') close(); };
+  const at = marks.dataset.at && $('button[data-u]').find(b => b.dataset.u === marks.dataset.at); if (at) { at.closest('.r').scrollIntoView({ block: 'center' }); if (marks.dataset.open === '1') edit(at); }
+}
 const form = document.getElementById('login'); if (form) {
   const [site, user, pass] = $('input', form), edit = (id, s, u, p) => { form.dataset.id = id; site.value = s; user.value = u; pass.value = p; pass.type = 'password'; form.hidden = false; (s ? user : site).focus(); scrollTo(0, 0); };
   document.getElementById('add').onclick = () => edit('', '', '', ''); document.getElementById('no').onclick = () => { form.hidden = true; pass.value = ''; }; document.getElementById('eye').onclick = () => pass.type = pass.type === 'password' ? 'text' : 'password'; document.getElementById('make').onclick = () => say('pw-make');

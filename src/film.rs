@@ -24,6 +24,7 @@ pub fn video(url: &str) -> Option<(String, String, u32)> {
 
 // ---- the browser's side ----
 pub struct Player { child: std::process::Child, h: HWND, /** YouTube's login, until the player is there to take it. */ login: Option<String> }
+impl Player { pub fn pid(&self) -> u32 { self.child.id() } }
 impl Drop for Player { fn drop(&mut self) { let _ = self.child.kill(); } }
 /// The theme as the player takes it.
 /// Fields and buttons lie on the plain page here, where the field colour of most themes is too close to the background.
@@ -203,7 +204,7 @@ struct Film {
     id: String, items: Vec<(String, String, String)>, found: Found, want: u32, most: u32, hold: bool, told: String, name: String, size: i32, from: f64, said: String, turn: u32, heads: [Option<Head>; 2],
     engine: Option<IMFMediaEngine>, mse: Option<IMFMediaSourceExtension>, tracks: Vec<Track>, length: f64, ended: bool, played: bool, over: bool, tries: u32, tried: Instant, stall: Option<Instant>,
     volume: f64, silent: bool, speed: u32, words: Option<usize>, cues: Vec<(f64, f64, String)>, cue: String, lang: String, last: String, note: Option<(String, Instant)>,
-    open: Option<Side>, rows: Vec<Row>, scroll: i32, hot: Option<usize>, full: bool, moved: Instant, mouse: (i32, i32), awake: bool, drag: Option<f64>, loud: u8, /** What came since the start of loading, to tell how fast the line is. */ got: u64, begun: Instant,
+    open: Option<Side>, rows: Vec<Row>, scroll: i32, hot: Option<usize>, full: bool, moved: Instant, mouse: (i32, i32), awake: bool, drag: Option<f64>, /** The volume is being dragged. */ pull: bool, loud: u8, /** What came since the start of loading, to tell how fast the line is. */ got: u64, begun: Instant,
 }
 thread_local! { static F: RefCell<Option<Film>> = const { RefCell::new(None) }; }
 impl Film { /** A quality this line can carry, if the one now is too much for it. */ fn slower(&self) -> Option<u32> { let (now, t) = (self.pick()?.0, self.tracks.first()?); let need = t.segs.iter().map(|s| s.len).sum::<u64>() as f64 / self.length.max(1.0); let have = self.got as f64 / self.begun.elapsed().as_secs_f64().max(0.5); if have > need * 2.0 { return None; } let lower = || self.found.video.iter().map(|v| v.0).filter(move |v| *v < now); lower().filter(|v| need * (*v as f64 / now as f64).powf(1.5) * 2.0 < have).max().or(lower().min()) }
@@ -292,7 +293,8 @@ fn paused() -> bool { f(|p| p.engine.clone()).flatten().is_none_or(|e| unsafe { 
 fn toggle() { f(|p| p.page.end = None); if f(|p| p.over) == Some(true) { seek(0.0); if let Some(Some(e)) = f(|p| p.engine.clone()) { let _ = unsafe { e.Play() }; } return again(); } if let Some(Some(e)) = f(|p| p.engine.clone()) { unsafe { let _ = if e.IsPaused().as_bool() || e.IsEnded().as_bool() { e.Play() } else { e.Pause() }; } } again(); }
 fn sound() { if let Some(Some((e, v, m, s))) = f(|p| p.engine.clone().map(|e| (e, p.volume, p.silent, p.speed))) { unsafe { let _ = e.SetVolume(v); let _ = e.SetMuted(m); let _ = e.SetDefaultPlaybackRate(s as f64 / 100.0); let _ = e.SetPlaybackRate(s as f64 / 100.0); } } }
 fn keep() { if let Some(t) = f(|p| format!("{:.2}\t{}\t{}\t{}\t{}\t{}", p.volume, p.want, p.lang, if p.lang.is_empty() { &p.last } else { &p.lang }, p.page.auto as u8, p.page.wide as u8)) { store::replace("film.txt", &t); } }
-fn louder(by: f64) { f(|p| { p.volume = (p.volume + by).clamp(0.0, 1.0); p.silent = false; }); sound(); keep(); heard_now(!paused()); note(&format!("Volume {:.0} %", f(|p| p.volume * 100.0).unwrap_or(0.0))); }
+fn louder(by: f64) { level(f(|p| p.volume).unwrap_or(1.0) + by); keep(); }
+fn level(to: f64) { f(|p| { p.volume = to.clamp(0.0, 1.0); p.silent = false; }); sound(); heard_now(!paused()); note(&format!("Volume {:.0} %", f(|p| p.volume * 100.0).unwrap_or(0.0))); }
 fn words(w: Option<usize>) { let u = f(|p| { p.words = w; p.cues.clear(); w.and_then(|w| p.found.words.get(w)).map(|w| w.1.clone()) }).flatten(); subtitle(); if let Some(u) = u { away(move || Net::new(&u).and_then(|mut n| n.ask(None, None)).map(|b| cues(&String::from_utf8_lossy(&b))), move |c| { f(|p| if p.words == w { p.cues = c.unwrap_or_default(); }); subtitle(); }); } }
 fn choose(w: Option<usize>) { f(|p| { if !p.lang.is_empty() { p.last = p.lang.clone(); } p.lang = w.and_then(|w| p.found.words.get(w)).map(|w| w.0.clone()).unwrap_or_default(); }); keep(); words(w); fill(); again(); }
 fn play(id: &str) { f(|p| { p.id = id.into(); p.found = Found::default(); p.tries = 0; p.most = u32::MAX; p.rows.clear(); p.cues.clear(); p.open = None; }); load(0.0); watch::reset(); }
@@ -345,13 +347,15 @@ fn subtitle() {
         let _ = SetWindowPos(sub, Some(HWND_TOP), v.left + (w - bw) / 2, v.bottom - if full && awake { px(64) } else { px(20) } - bh, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW); let _ = InvalidateRect(Some(sub), None, false); }
 }
 #[derive(Clone, Copy, PartialEq)]
-enum At { Play, Next, Line, Sound, Words, Options, Page, Wide, Full }
+enum At { Play, Next, Line, Level, Sound, Words, Options, Page, Wide, Full }
 /// The buttons of the bar with their left and right edge. Narrow: the less needed ones go.
 fn spots(w: i32) -> Vec<(At, i32, i32)> {
     let mut v = vec![(At::Play, px(6), px(42))]; let l = px(78); v.push((At::Next, px(42), l)); let mut r = w - px(6);
-    for (a, need) in [(At::Full, 0), (At::Wide, 520), (At::Page, 480), (At::Options, 0), (At::Words, 440), (At::Sound, 300)] { if w < px(need) { continue; } v.push((a, r - px(36), r)); r -= px(36); } v.push((At::Line, l + px(8), r - px(8))); v
+    for (a, need) in [(At::Full, 0), (At::Wide, 520), (At::Page, 480), (At::Options, 0), (At::Words, 440), (At::Level, 600), (At::Sound, 300)] { if w < px(need) { continue; } let wide = px(if a == At::Level { 84 } else { 36 }); v.push((a, r - wide, r)); r -= wide; } v.push((At::Line, l + px(8), r - px(8))); v
 }
 fn track(l: i32, r: i32) -> (i32, i32) { (l + px(50), r - px(56)) }
+/// The line of the volume, with room for its dot at both ends.
+fn groove(w: i32) -> Option<(i32, i32)> { spots(w).iter().find(|s| s.0 == At::Level).map(|s| (s.1 + px(8), s.2 - px(12))) }
 
 // ---- drawing ----
 fn text(d: HDC, font: HFONT, ink: COLORREF, s: &str, r: &mut RECT, how: DRAW_TEXT_FORMAT) -> i32 { unsafe { SelectObject(d, font.into()); SetTextColor(d, ink); SetBkMode(d, TRANSPARENT); let mut s = wide(s); if s.is_empty() { return 0; } DrawTextW(d, &mut s, r, how | DT_NOPREFIX) } }
@@ -364,12 +368,13 @@ fn paint(h: HWND) { unsafe {
             _ => { f(|p| { block(m, COLORREF(0), 0, 0, w, high); let mut r = RECT { right: w, bottom: high, ..Default::default() }; text(m, p.fonts[0], COLORREF(0x9a9a9a), &p.said, &mut r, DT_SINGLELINE | DT_CENTER | DT_VCENTER); }); } }
         let _ = BitBlt(d, 0, 0, w, high, Some(m), 0, 0, SRCCOPY); SelectObject(m, font); SelectObject(m, old); let _ = DeleteObject(b.into()); let _ = DeleteDC(m); } let _ = EndPaint(h, &ps); } }
 fn draw_bar(d: HDC, w: i32, high: i32, at: f64, still: bool) {
-    let all = spots(w); let (dpi, hover) = (px(96), f(|p| p.mouse).unwrap_or((-1, -1))); let q = |n: i32| n * dpi / 96; let line = all.iter().find(|s| s.0 == At::Line).map(|s| track(s.1, s.2)).unwrap_or((0, 0));
+    let all = spots(w); let (dpi, hover) = (px(96), f(|p| p.mouse).unwrap_or((-1, -1))); let q = |n: i32| n * dpi / 96; let loud = groove(w); let line = all.iter().find(|s| s.0 == At::Line).map(|s| track(s.1, s.2)).unwrap_or((0, 0));
     f(|p| { let k = p.look; block(d, k.front, 0, 0, w, high);
-        for &(a, l, r) in &all { if a == At::Line { continue; } let on = match a { At::Options => p.open == Some(Side::Options), At::Words => p.words.is_some(), _ => false }; if hover.0 >= l && hover.0 < r { block(d, k.hot, l + q(2), q(6), r - q(2), high - q(6)); }
+        for &(a, l, r) in &all { if matches!(a, At::Line | At::Level) { continue; } let on = match a { At::Options => p.open == Some(Side::Options), At::Words => p.words.is_some(), _ => false }; if hover.0 >= l && hover.0 < r { block(d, k.hot, l + q(2), q(6), r - q(2), high - q(6)); }
             let g = match a { At::Play => if p.over { "\u{E72C}" } else if still { "\u{E768}" } else { "\u{E769}" }, At::Next => "\u{E893}", At::Sound => if p.silent || p.volume == 0.0 { "\u{E74F}" } else if p.volume < 0.5 { "\u{E993}" } else { "\u{E767}" }, At::Words => "\u{E7F0}", At::Wide => "\u{E9A6}", At::Options => "\u{E713}", At::Page => "\u{E774}", _ => if p.full { "\u{E73F}" } else { "\u{E740}" } };
             let none = a == At::Words && p.found.words.is_empty(); text(d, p.fonts[3], if on { k.mark } else if none { k.hot } else { k.ink }, g, &mut RECT { left: l, top: 0, right: r, bottom: high }, DT_SINGLELINE | DT_CENTER | DT_VCENTER); }
-        let t = p.drag.unwrap_or(at); let (l, r) = line; let y = high / 2; if r > l { let x = |t: f64| l + ((r - l) as f64 * (t / p.length.max(1.0)).clamp(0.0, 1.0)) as i32; block(d, k.hot, l, y - q(2), r, y + q(2)); for s in &p.found.sponsor { block(d, COLORREF(0x4aa84a), x(s.0), y - q(2), x(s.1), y + q(2)); } block(d, k.mark, l, y - q(2), x(t), y + q(2)); let (o, n) = unsafe { (SelectObject(d, GetStockObject(DC_BRUSH)), SelectObject(d, GetStockObject(NULL_PEN))) }; unsafe { SetDCBrushColor(d, k.mark); let c = q(6); let _ = Ellipse(d, x(t) - c, y - c, x(t) + c + 1, y + c + 1); SelectObject(d, o); SelectObject(d, n); }
+        let dot = |x: i32, c: i32, y: i32| unsafe { let (o, n) = (SelectObject(d, GetStockObject(DC_BRUSH)), SelectObject(d, GetStockObject(NULL_PEN))); SetDCBrushColor(d, k.mark); let _ = Ellipse(d, x - c, y - c, x + c + 1, y + c + 1); SelectObject(d, o); SelectObject(d, n); };
+        let t = p.drag.unwrap_or(at); let (l, r) = line; let y = high / 2; if let Some((a, b)) = loud { let x = a + ((b - a) as f64 * if p.silent { 0.0 } else { p.volume }).round() as i32; block(d, k.hot, a, y - q(2), b, y + q(2)); block(d, k.mark, a, y - q(2), x, y + q(2)); dot(x, q(5), y); } if r > l { let x = |t: f64| l + ((r - l) as f64 * (t / p.length.max(1.0)).clamp(0.0, 1.0)) as i32; block(d, k.hot, l, y - q(2), r, y + q(2)); for s in &p.found.sponsor { block(d, COLORREF(0x4aa84a), x(s.0), y - q(2), x(s.1), y + q(2)); } block(d, k.mark, l, y - q(2), x(t), y + q(2)); dot(x(t), q(6), y);
             let said = p.note.as_ref().filter(|n| n.1.elapsed().as_secs() < 4).map(|n| n.0.clone()); text(d, p.fonts[1], k.soft, &clock(t), &mut RECT { left: l - q(58), top: 0, right: l - q(10), bottom: high }, DT_SINGLELINE | DT_RIGHT | DT_VCENTER); text(d, p.fonts[1], k.soft, &clock(p.length), &mut RECT { left: r + q(10), top: 0, right: r + q(58), bottom: high }, DT_SINGLELINE | DT_VCENTER);
             if let Some(s) = said { text(d, p.fonts[1], k.ink, &s, &mut RECT { left: l, top: q(2), right: r, bottom: y - q(4) }, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS); } } });
 }
@@ -395,9 +400,9 @@ fn roll(by: i32) { let Some(side) = f(|p| p.side) else { return }; let (wide, hi
 fn show(s: Option<Side>) { f(|p| { p.open = if p.open == s { None } else { s }; p.scroll = 0; p.rows.clear(); }); fill(); place(); }
 
 // ---- mouse and keys ----
-fn press(a: At) { match a { At::Play => toggle(), At::Next => { watch::forward(); } At::Sound => { f(|p| p.silent = !p.silent); sound(); heard_now(!paused()); again(); } At::Words => { // the language of last time, else English, else what was said in the video
+fn press(a: At) { match a { At::Play => toggle(), At::Next => { watch::forward(); } At::Sound => { f(|p| if p.volume == 0.0 { p.volume = 0.5; p.silent = false; } else { p.silent = !p.silent; }); sound(); heard_now(!paused()); again(); } At::Words => { // the language of last time, else English, else what was said in the video
         let w = f(|p| if p.words.is_some() { None } else { let w = &p.found.words; w.iter().position(|w| w.0 == p.last).or_else(|| w.iter().position(|w| w.0.starts_with("English"))).or_else(|| w.iter().position(|w| w.0.ends_with("(automatic)"))).or((!w.is_empty()).then_some(0)) }).flatten(); choose(w); }
-    At::Wide => { f(|p| { p.page.wide = !p.page.wide; p.page.scroll = 0; }); keep(); watch::lay(); } At::Options => show(Some(Side::Options)), At::Page => tell(PAGE, now() as isize), At::Full => tell(WHOLE, 2), At::Line => {} } }
+    At::Wide => { f(|p| { p.page.wide = !p.page.wide; p.page.scroll = 0; }); keep(); watch::lay(); } At::Options => show(Some(Side::Options)), At::Page => tell(PAGE, now() as isize), At::Full => tell(WHOLE, 2), At::Line | At::Level => {} } }
 fn act(a: Act) { match a { Act::None => {} Act::Close => show(None), Act::Play(i) => { f(|p| if !p.items.iter().any(|x| x.0 == i) { p.list.clear(); p.items.clear(); }); play(&i); } Act::Words(w) => choose(w), Act::Speed(s) => { f(|p| p.speed = s); sound(); fill(); }
     Act::Quality(q) => { let at = now(); f(|p| { p.want = q; p.most = u32::MAX; }); keep(); begin(at); fill(); } Act::Link(u) => if let Some(h) = f(|p| p.h) { send(unsafe { GetAncestor(h, GA_ROOT) }, 1, &u); }, a => watch::act(a) } }
 fn key(k: u32) { unsafe { let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0; let v = VIRTUAL_KEY(k as u16); let pass = || tell(KEY, k as isize | (down(VK_CONTROL) as isize | (down(VK_SHIFT) as isize) << 1 | (down(VK_MENU) as isize) << 2) << 16);
@@ -406,6 +411,7 @@ fn key(k: u32) { unsafe { let down = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 
     VK_T => press(At::Wide), VK_PRIOR => watch::roll(-px(500)), VK_NEXT => watch::roll(px(500)), VK_N if down(VK_SHIFT) => { watch::forward(); } VK_P if down(VK_SHIFT) => { next(-1); } VK_ESCAPE => if f(|p| p.full) == Some(true) { tell(WHOLE, 0) } else if f(|p| p.open.is_some()) == Some(true) { show(None) } else { f(|p| { p.page.end = None; p.note = None; }); }, VK_HOME => seek(0.0),
     _ if (0x30..=0x39).contains(&k) => { let l = f(|p| p.length).unwrap_or(0.0); seek(l * (k - 0x30) as f64 / 10.0) } _ => pass() } } }
 fn line_at(h: HWND, x: i32) -> Option<f64> { let (w, _) = size(h); let (l, r) = spots(w).iter().find(|s| s.0 == At::Line).map(|s| track(s.1, s.2))?; (r > l).then(|| f(|p| p.length * ((x - l) as f64 / (r - l) as f64).clamp(0.0, 1.0))).flatten() }
+fn pull(h: HWND, x: i32) { if let Some((l, r)) = groove(size(h).0) { level(((x - l) as f64 / (r - l) as f64 * 100.0).round() / 100.0); } }
 /// The line of the panel under the mouse. True: another one than before.
 fn point(y: i32) -> bool { let top = title_high(); f(|p| { let mut at = top - p.scroll; let new = p.rows.iter().position(|r| { at += r.high; y > top && y < at && y >= at - r.high }); std::mem::replace(&mut p.hot, new) != new }) == Some(true) }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT { unsafe {
@@ -424,16 +430,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         WM_MOUSEWHEEL => { let n = (w.0 >> 16) as i16 as i32; let mut p = POINT { x, y }; let _ = ScreenToClient(root, &mut p); let mut r = RECT::default(); let _ = GetWindowRect(side, &mut r); if IsWindowVisible(side).as_bool() && PtInRect(&r, POINT { x, y }).as_bool() { roll(-n * px(90) / 120); } else if { let _ = GetWindowRect(bar, &mut r); f(|p| p.full) == Some(true) || PtInRect(&r, POINT { x, y }).as_bool() } { louder(n as f64 / 2400.0); } else { watch::roll(-n * px(120) / 120); } }
         WM_MOUSEMOVE => { let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }; let _ = TrackMouseEvent(&mut t);
             let mut c = POINT::default(); let _ = GetCursorPos(&mut c); static LAST: std::sync::Mutex<(i32, i32)> = std::sync::Mutex::new((0, 0)); let fresh = LAST.lock().is_ok_and(|mut l| std::mem::replace(&mut *l, (c.x, c.y)) != (c.x, c.y)); if fresh { if f(|p| { p.moved = Instant::now(); !p.awake }) == Some(true) { place(); } }
-            if h == bar { let t = if f(|p| p.drag.is_some()) == Some(true) { line_at(h, x) } else { None }; f(|p| { p.mouse = (x, y); if t.is_some() { p.drag = t; } }); again(); }
+            if h == bar { if w.0 & 1 != 0 && f(|p| p.pull) == Some(true) { pull(h, x); } let t = if f(|p| p.drag.is_some()) == Some(true) { line_at(h, x) } else { None }; f(|p| { p.mouse = (x, y); if t.is_some() { p.drag = t; } }); again(); }
             if h == side { if point(y) { again(); } } if h == root && !watch::drag(y) { watch::hover(x, y); } }
         WM_MOUSELEAVE => { f(|p| { p.mouse = (-1, -1); p.hot = None; }); if h == root { watch::cool(); } again(); }
         WM_SETCURSOR if f(|p| p.full && !p.awake) == Some(true) => { SetCursor(None); return LRESULT(1); }
         WM_SETCURSOR if h == root && w.0 == root.0 as usize && watch::hot() => { SetCursor(LoadCursorW(None, IDC_HAND).ok()); return LRESULT(1); }
         WM_CTLCOLOREDIT => if let Some(k) = f(|p| p.look) { let d = HDC(w.0 as _); SetTextColor(d, k.ink); SetBkColor(d, k.field); SetDCBrushColor(d, k.field); return LRESULT(GetStockObject(DC_BRUSH).0 as isize); }, WM_MBUTTONUP if h == root => watch::press(x, y, true),
-        WM_LBUTTONDOWN => { let _ = SetFocus(Some(root)); if h == root { if f(|p| p.open.is_some()) == Some(true) { show(None); } else if watch::in_video(x, y) { toggle(); } else { watch::press(x, y, GetKeyState(VK_CONTROL.0 as i32) < 0); } } else if h == bar { let (ww, _) = size(h); if let Some(s) = spots(ww).into_iter().find(|s| x >= s.1 && x < s.2) { if s.0 == At::Line { let t = line_at(h, x); f(|p| p.drag = t); SetCapture(h); again(); } else { press(s.0); } } }
+        WM_LBUTTONDOWN => { let _ = SetFocus(Some(root)); if h == root { if f(|p| p.open.is_some()) == Some(true) { show(None); } else if watch::in_video(x, y) { toggle(); } else { watch::press(x, y, GetKeyState(VK_CONTROL.0 as i32) < 0); } } else if h == bar { let (ww, _) = size(h); if let Some(s) = spots(ww).into_iter().find(|s| x >= s.1 && x < s.2) { if s.0 == At::Line { let t = line_at(h, x); f(|p| p.drag = t); SetCapture(h); again(); } else if s.0 == At::Level { f(|p| p.pull = true); SetCapture(h); pull(h, x); } else { press(s.0); } } }
             else if h == side { let (ww, _) = size(h); point(y); if y < title_high() { if x > ww - px(44) { show(None); } } else if let Some(a) = f(|p| p.hot.and_then(|i| p.rows.get(i)).map(|r| r.act.clone())).flatten() { act(a); } } }
         WM_LBUTTONDBLCLK if h == root && watch::in_video(x, y) => { toggle(); tell(WHOLE, 2); } WM_LBUTTONDBLCLK => { SendMessageW(h, WM_LBUTTONDOWN, Some(w), Some(l)); }
-        WM_LBUTTONUP if h == root => { watch::drop_it(); } WM_LBUTTONUP if h == bar => { if let Some(Some(t)) = f(|p| p.drag.take()) { let _ = ReleaseCapture(); seek(t); } }
+        WM_LBUTTONUP if h == root => { watch::drop_it(); } WM_LBUTTONUP if h == bar => { if f(|p| std::mem::take(&mut p.pull)) == Some(true) { let _ = ReleaseCapture(); keep(); } if let Some(Some(t)) = f(|p| p.drag.take()) { let _ = ReleaseCapture(); seek(t); } }
         _ => return DefWindowProcW(h, m, w, l) } LRESULT(0) } }
 fn fonts(name: &str, size: i32, dpi: i32) -> [HFONT; 7] {
     // Windows' variable font looks spaced out here, and its bold is a made-up one. The plain one has a real half-bold.
@@ -451,7 +457,7 @@ pub fn run(a: &[String]) -> Option<()> { unsafe {
     let make = |p: HWND| CreateWindowExW(WS_EX_NOPARENTNOTIFY, w!("FeatherFilm"), PCWSTR::null(), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, Some(p), None, Some(me), None).ok(); let h = make(parent)?; let (pic, bar, side, sub) = (make(h)?, make(h)?, make(h)?, make(h)?);
     let list = a.get(3)?.clone(); let id = a.get(2)?.clone(); F.set(Some(Film { tab: a.get(1)?.parse().ok()?, h, pic, bar, side, sub, look, dpi, fonts: fonts(a.get(7)?, a.get(6)?.parse().ok()?, dpi), id: id.clone(), items: vec![], found: Found::default(), want: old.get(1).and_then(|q| q.parse().ok()).unwrap_or(1080), most: u32::MAX, hold: false, told: String::new(), name: a.get(7)?.clone(), size: a.get(6)?.parse().ok()?, from: 0.0, said: String::new(), turn: 0, heads: [None, None],
         engine: None, mse: None, tracks: vec![], length: 0.0, ended: false, played: false, over: false, tries: 0, tried: Instant::now(), stall: None, volume: old.first().and_then(|v| v.parse().ok()).unwrap_or(1.0f64).clamp(0.0, 1.0), silent: false, speed: 100, words: None, cues: vec![], cue: String::new(), lang: old.get(2).unwrap_or(&"").to_string(), last: old.get(3).unwrap_or(&"").to_string(), note: None,
-        open: None, rows: vec![], scroll: 0, hot: None, page: watch::Page::new(old.get(4) != Some(&"0"), old.get(5) == Some(&"1")), list: list.clone(), born: Instant::now(), lends: a.get(8).is_some_and(|l| l == "1"), full: false, moved: Instant::now(), mouse: (-1, -1), awake: true, drag: None, loud: 0, got: 0, begun: Instant::now()}));
+        open: None, rows: vec![], scroll: 0, hot: None, page: watch::Page::new(old.get(4) != Some(&"0"), old.get(5) == Some(&"1")), list: list.clone(), born: Instant::now(), lends: a.get(8).is_some_and(|l| l == "1"), full: false, moved: Instant::now(), mouse: (-1, -1), awake: true, drag: None, pull: false, loud: 0, got: 0, begun: Instant::now()}));
     tell(READY, h.0 as isize); // some editions of Windows come without the media parts
     if LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).is_err() || MFStartup(MF_VERSION, MFSTARTUP_LITE).is_err() { tell(FAILED, 0); return None; } load(a.get(4)?.parse().ok()?); SetTimer(Some(h), 1, 250, None);
     watch::lay();

@@ -316,7 +316,7 @@ pub fn small_video(id: u64) { if let Some(v) = view(id) {
 pub fn quote(s: &str) -> String { let mut o = String::from("\""); for u in s.encode_utf16() { o += &format!("\\u{u:04x}"); } o + "\"" }
 /// Megabytes used by the window and every engine process, as Task Manager would add them up.
 pub fn memory() -> u64 { unsafe {
-    use windows::Win32::{Foundation::CloseHandle, System::{ProcessStatus::*, Threading::*}}; let mut ids = vec![std::process::id()];
+    use windows::Win32::{Foundation::CloseHandle, System::{ProcessStatus::*, Threading::*}}; let mut ids = vec![std::process::id()]; ids.extend(app(|a| a.all().filter_map(|t| t.film.as_ref().map(|f| f.pid())).collect::<Vec<_>>()));
     if let Some(l) = app(|a| a.env.clone()).and_then(|e| e.cast::<ICoreWebView2Environment8>().ok()).and_then(|e| e.GetProcessInfos().ok()) { let mut n = 0; let _ = l.Count(&mut n); for i in 0..n { let mut p = 0; if l.GetValueAtIndex(i).is_ok_and(|x| x.ProcessId(&mut p).is_ok()) { ids.push(p as u32); } } }
     ids.into_iter().filter_map(|p| { let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p).ok()?; let mut c = PROCESS_MEMORY_COUNTERS_EX2 { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() }; let ok = GetProcessMemoryInfo(h, &mut c as *mut _ as _, c.cb).is_ok(); let _ = CloseHandle(h); ok.then_some(c.PrivateWorkingSetSize as u64) }).sum::<u64>() >> 20
 } }

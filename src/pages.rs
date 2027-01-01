@@ -10,8 +10,8 @@ pub fn css(k: &Look, font: &str) -> String {
 pub fn make(name: &str) -> String {
     let (css, prefs, key) = app(|a| (css(&a.look, &a.prefs.font), a.prefs.clone(), a.key.clone()));
     let (title, body) = match name { "settings" => ("Settings", settings(&prefs, false)), "welcome" => ("Welcome", settings(&prefs, true)), "passwords" => ("Passwords", passwords()), "downloads" => ("Downloads", downloads()), "bookmarks" => ("Bookmarks", bookmarks()), _ => ("History", history()) };
-    let mut icons = String::new(); let db = import::Icons::open(); let mut seen = std::collections::HashSet::new();
-    for h in body.split("data-h=\"").skip(1).filter_map(|x| x.split('"').next()) { if icons.len() > 500_000 { break; } if seen.insert(h) { if let Some(i) = db.of(h).filter(|i| i.len() < 24_000) { icons += &format!("'{h}':'{i}',"); } } }
+    let mut icons = String::new(); let (db, own) = (import::Icons::open(), if name == "bookmarks" { store::own_icons() } else { Default::default() }); let mine: Vec<_> = if own.is_empty() { vec![] } else { store::bookmarks().into_iter().map(|b| own.get(&b.url).cloned()).collect() }; let mut seen = std::collections::HashSet::new();
+    for h in body.split("data-h=\"").skip(1).filter_map(|x| x.split('"').next()) { if icons.len() > 500_000 { break; } if seen.insert(h) { if let Some(i) = match h.strip_prefix("own:") { Some(n) => n.parse::<usize>().ok().and_then(|n| mine.get(n)?.clone()), None => db.of(h) }.filter(|i| i.len() < 24_000) { icons += &format!("'{h}':'{i}',"); } } }
     if name == "welcome" { icons += &format!("'feather':'{}',", include_bytes!("pages/feather.png").iter().map(|b| format!("{b:02x}")).collect::<String>()); }
     format!("<!doctype html><meta charset=utf-8><title>{title}</title><style id=look>{css}</style><style>{}</style>{body}<script>const K='{key}',ICONS={{{icons}}};{}</script>", include_str!("pages/page.css"), include_str!("pages/page.js"))
 }
@@ -19,19 +19,22 @@ pub fn make(name: &str) -> String {
 fn icon(url: &str) -> String { let h = panel::host(url); let h = if h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c)) { h } else { String::new() }; format!("<span class=ic data-h=\"{h}\">{}</span>", h.trim_start_matches("www.").chars().next().unwrap_or('•').to_uppercase()) }
 fn button(k: &str, v: &str, glyph: &str, name: &str, more: &str) -> String { format!("<button class=i data-k={k} data-v=\"{}\" aria-label=\"{name}\" title=\"{name}\"{more}>{glyph}</button>", escape(v)) }
 fn empty(glyph: &str, s: &str) -> String { format!("<div class=empty><b>{glyph}</b>{s}</div>") }
-fn link(url: &str, title: &str, when: Option<u64>, gone: &str, what: &str) -> String {
+fn link(url: &str, title: &str, when: Option<u64>, gone: &str, what: &str, more: &str) -> String {
     // Only web addresses become links, so none of them can be a script.
     if !(url.starts_with("http://") || url.starts_with("https://")) { return String::new(); } let short: String = url.split("://").last().unwrap_or(url).trim_end_matches('/').chars().take(110).collect();
-    format!("<a class=r href=\"{0}\" data-t={1}>{2}{3}<span class=g><span class=t>{4}</span><span class=s>{5}</span></span>{6}</a>", escape(url), when.unwrap_or(0), if when.is_some() { "<span class=when></span>" } else { "" }, icon(url), escape(if title.is_empty() { url } else { title }), escape(&short), button(gone, url, "\u{E711}", what, " data-gone=1"))
+    format!("<a class=r href=\"{0}\" data-t={1}>{2}{3}<span class=g><span class=t>{4}</span><span class=s>{5}</span></span>{6}</a>", escape(url), when.unwrap_or(0), if when.is_some() { "<span class=when></span>" } else { "" }, icon(url), escape(if title.is_empty() { url } else { title }), escape(&short), more.to_string() + &button(gone, url, "\u{E711}", what, " data-gone=1"))
 }
 fn top(title: &str, find: &str, more: &str) -> String { format!("<div class=top><h1>{title}</h1>{}{more}</div>", if find.is_empty() { String::new() } else { format!("<input class=search type=search placeholder=\"{find}\" aria-label=\"{find}\">") }) }
 fn history() -> String {
-    let mut rows = String::new(); for (p, t) in store::visits(4000) { if rows.len() > 700_000 { break; } rows += &link(&p.url, &p.title, Some(t), "h-del", "Remove from history"); } // the engine takes two megabytes at most
+    let mut rows = String::new(); for (p, t) in store::visits(4000) { if rows.len() > 700_000 { break; } rows += &link(&p.url, &p.title, Some(t), "h-del", "Remove from history", ""); } // the engine takes two megabytes at most
     format!("<main>{}{}</main>", top("History", "Search history", "<button data-k=h-clear>Clear history</button>"), if rows.is_empty() { empty("\u{E81C}", "Pages you visit show up here.") } else { format!("<div id=days>{rows}</div>") })
 }
 fn bookmarks() -> String {
-    let rows: String = store::bookmarks().iter().rev().map(|p| link(&p.url, &p.title, None, "b-del", "Remove bookmark")).collect();
-    format!("<main>{}{}</main>", top("Bookmarks", "Search bookmarks", ""), if rows.is_empty() { empty("\u{E734}", "No bookmarks yet. The star next to the address adds one.") } else { format!("<div class=\"card list\">{rows}</div>") })
+    let (own, at) = (store::own_icons(), app(|a| std::mem::take(&mut a.amend)));
+    let rows: String = store::bookmarks().iter().enumerate().rev().map(|(n, p)| { let mine = own.contains_key(&p.url); let r = link(&p.url, &p.title, None, "b-del", "Remove bookmark", &format!("<button class=i data-u=\"{}\" data-n=\"{}\"{} aria-label=Edit title=Edit>\u{E70F}</button>", escape(&p.url), escape(&p.title), if mine { " data-own=1" } else { "" }));
+        if mine { r.replacen(&icon(&p.url), &format!("<span class=ic data-h=\"own:{n}\">•</span>"), 1) } else { r } }).collect();
+    let form = "<div class=\"card form\" id=mark hidden><label>Name<input class=box></label><label>Address<input class=box spellcheck=false></label><div class=\"all pw\"><span class=ic></span><button id=pick>Choose a picture</button><button id=plain>Use the site's icon</button><input type=file accept=\"image/*\" hidden></div><div class=end><button id=no>Cancel</button><button class=main id=yes>Save</button></div></div>";
+    format!("<main id=marks data-at=\"{}\" data-open={}>{}{form}{}</main>", escape(&at.0), at.1 as u8, top("Bookmarks", "Search bookmarks", ""), if rows.is_empty() { empty("\u{E734}", "No bookmarks yet. The star next to the address adds one.") } else { format!("<div class=\"card list\">{rows}</div>") })
 }
 fn downloads() -> String {
     let rows: String = app(|a| a.downs.iter().rev().map(|d| {

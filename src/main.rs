@@ -51,7 +51,7 @@ enum Hit { #[default] None, Tab(usize), Shut(usize), Sound(usize), New, Back, Fo
 pub struct App {
     /// The windows that are not at work right now; see `Win`.
     others: Vec<Win>, dpi: i32, /** Counts the windows, for their order. */ nth: u32, /** Came from a tab that was dragged out. */ torn: bool, pub cover: Option<photo::Cover>, /** Tabs of the first window, closed while others stay open: they come back with it. */ kept: Vec<(String, String, bool)>,
-    pub hwnd: HWND, edit: HWND, list: HWND, pub tabs: Vec<Tab>, at: usize, next: u64, /** The tab chosen last, where Ctrl+Shift+click starts. */ mark: u64, /** Sites without encryption the user opened anyway, until Feather closes. */ pub loose: std::collections::HashSet<String>, /** The bookmarks under the address: page, icon and the width of the name at 96 dpi. */ shelf: Vec<(store::Page, Option<icon::Icon>, i32)>, closed: Vec<(String, String)>,
+    pub hwnd: HWND, edit: HWND, list: HWND, /** The bookmark its page shows next, and whether to edit it. */ pub amend: (String, bool), pub tabs: Vec<Tab>, at: usize, next: u64, /** The tab chosen last, where Ctrl+Shift+click starts. */ mark: u64, /** Sites without encryption the user opened anyway, until Feather closes. */ pub loose: std::collections::HashSet<String>, /** The bookmarks under the address: page, icon and the width of the name at 96 dpi. */ shelf: Vec<(store::Page, Option<icon::Icon>, i32)>, closed: Vec<(String, String)>,
     pub env: Option<ICoreWebView2Environment>, pub starting: bool, pub extended: bool, pub adding: u32, pub held: Vec<(View, String)>, pub bubble: Option<bubble::Bubble>, getting: bool, more: bool, pub zoom: HashMap<String, f64>, pub trouble: Option<String>, pub dirty: bool, pub hidden: bool, pub typing: bool,
     hot: Hit, drag: Option<usize>, scroll: i32, later: Vec<(HWND, Later)>, full: Option<(WINDOWPLACEMENT, WINDOW_STYLE)>, starred: bool,
     font: HFONT, icons: HFONT, small: HFONT, small_icons: HFONT, /** Name and details in the list of downloads. */ row: HFONT, note: HFONT, box_brush: HBRUSH, pub look: Look, hints: Vec<(String, String)>, roll: i32, pick: Option<usize>, past: Vec<(store::Page, u32)>, trimmed: bool,
@@ -238,8 +238,8 @@ fn shelf(a: &App, w: i32) -> Vec<RECT> {
 }
 /// Reads the bookmarks for the row under the address; needed after every change of them.
 fn shelve() {
-    let new = if app(|a| a.prefs.marks) == 0 { vec![] } else { let (font, dpi) = app(|a| (a.font, a.dpi)); let db = import::Icons::open();
-        store::bookmarks().into_iter().take(60).map(|p| { let i = db.of(&panel::host(&p.url)).and_then(|i| import::picture(&i)); let n = panel::width(mark_name(&p), font) * 96 / dpi.max(1) + 2; (p, i, n) }).collect() };
+    let new = if app(|a| a.prefs.marks) == 0 { vec![] } else { let (font, dpi) = app(|a| (a.font, a.dpi)); let (db, own) = (import::Icons::open(), store::own_icons());
+        store::bookmarks().into_iter().take(60).map(|p| { let i = own.get(&p.url).cloned().or_else(|| db.of(&panel::host(&p.url))).and_then(|i| import::picture(&i)); let n = panel::width(mark_name(&p), font) * 96 / dpi.max(1) + 2; (p, i, n) }).collect() };
     app(|a| a.shelf = new);
 }
 /// Whether a place holds a bookmark and not the button to the others.
@@ -637,6 +637,7 @@ fn set(id: u64, what: &str) {
     let (k, v) = what.split_once('=').unwrap_or((what, ""));
     match k {
         "google" => { new_tab("https://passwords.google.com/options", None, true, None); } "passwords" => import_passwords(), "passwords-out" => guarded(Box::new(export_passwords)), "go" if v.starts_with("web:") => engine::go(id, v), "clear" => clear_data(), "default" => default_browser(), "folder" => unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(store::home().as_path()), None, None, SW_SHOW); },
+        "b-save" => { let p: Vec<&str> = v.split('\x1f').collect(); if p.len() != 4 { return; } match store::change_bookmark(p[0], p[1], p[2], p[3]) { Err(e) => tell(e), Ok(u) => { app(|a| a.amend = (u, false)); shelved(); address(); engine::go(id, "web:bookmarks"); } } }
         "h-del" => store::forget(v), "h-clear" => if ask("Clear history?", "Forgets every page you visited. Logins, bookmarks and passwords stay.", "Clear", "Cancel") { store::clear_history(); engine::go(id, "web:history"); }, "b-del" => { if store::bookmarks().iter().any(|b| b.url == v) { store::toggle_bookmark(v, ""); shelved(); } }
         "never-del" => store::replace("never.txt", &store::read("never.txt").lines().filter(|l| *l != v).map(|l| format!("{l}\n")).collect::<String>()), "pic" => new_picture(id), "pic-off" => { each(|| app(|a| a.paper = None)); let p = app(|a| { let old = std::mem::take(&mut a.prefs.picture); a.prefs.set("picture", ""); let _ = std::fs::remove_file(store::home().join(old)); a.prefs.clone() }); p.save(); apply(); again_here(id); }
         "dl-ask" => { bubble::measure(); let s: String = app(|a| a.downs.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\n", d.id, d.size, d.all, d.look(), d.speed as i64)).collect()); hand(id, "web:downloads", &format!("dl\x1f{s}")); }
@@ -673,7 +674,7 @@ fn apply() {
 }
 fn mark_menu(i: usize) {
     let Some((u, t)) = app(|a| a.shelf.get(i).map(|s| (s.0.url.clone(), s.0.title.clone()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
-    match popup(&[(1, "\u{E8A7}Open in a new tab".into()), (2, "\u{E711}Remove bookmark".into())], p) { 1 => { new_tab(&u, None, false, None); } 2 => { store::toggle_bookmark(&u, &t); app(|a| if a.current().url == u { a.starred = false; }); shelved(); } _ => {} }
+    match popup(&[(1, "\u{E8A7}Open in a new tab".into()), (3, "\u{E70F}Edit".into()), (2, "\u{E711}Remove bookmark".into())], p) { 3 => { app(|a| a.amend = (u, true)); own("web:bookmarks"); } 1 => { new_tab(&u, None, false, None); } 2 => { store::toggle_bookmark(&u, &t); app(|a| if a.current().url == u { a.starred = false; }); shelved(); } _ => {} }
 }
 fn tab_menu(i: usize) {
     let Some((id, url, muted, stay, pin, n)) = app(|a| a.tabs.get(i).map(|t| (t.id, t.url.clone(), t.muted, t.stay, t.pin, a.tabs.len()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
@@ -913,7 +914,7 @@ fn main() -> Result<()> { unsafe {
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(list_proc), hInstance: me, lpszClassName: w!("FeatherList"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(bubble::proc), hInstance: me, lpszClassName: w!("FeatherDowns"), hCursor: cursor, style: CS_DROPSHADOW, ..Default::default() });
     let (h, edit, list) = frame(PCWSTR(class.as_ptr()))?; let dpi = GetDpiForWindow(h) as i32; DPI.store(dpi, Ordering::Relaxed);
-    APP.with(|a| *a.borrow_mut() = Some(App { others: vec![], dpi, nth: 0, torn: false, cover: None, kept: vec![], hwnd: h, edit, list, tabs: vec![], at: 0, next: 0, mark: 0, loose: Default::default(), shelf: vec![], closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
+    APP.with(|a| *a.borrow_mut() = Some(App { others: vec![], dpi, nth: 0, torn: false, cover: None, kept: vec![], hwnd: h, edit, amend: Default::default(), list, tabs: vec![], at: 0, next: 0, mark: 0, loose: Default::default(), shelf: vec![], closed: vec![], env: None, starting: false, extended: false, adding: 0, held: vec![], bubble: None, getting: false, more: false, zoom: engine::zooms(&store::read("zoom.txt")), trouble: None, dirty: false, hidden: false, typing: false, hot: Hit::None, drag: None, scroll: 0, later: vec![], full: None, starred: false,
         font: HFONT::default(), icons: HFONT::default(), small: HFONT::default(), small_icons: HFONT::default(), row: HFONT::default(), note: HFONT::default(), box_brush: HBRUSH::default(), look: settings::THEMES[0].1, hints: vec![], roll: 0, pick: None, past: vec![], trimmed: false, private, prefs: settings::Prefs::load(), key: addons::random(), sent: None, high: 0, big: HFONT::default(), mid: HFONT::default(), glass: HFONT::default(), head: HFONT::default(), menu: None, cards: vec![], offer: None, tip: String::new(), tipper: HWND::default(), said: None, sites: HashMap::new(), downs: if private { vec![] } else { load_downs() }, loads: vec![], skip: false,
         finding: false, term: String::new(), found: (0, 0), proven: None, wish: None, clip: None, soon: vec![], paper: None, sizing: false, veil: None, shut: false, again: None, fresh: if private { None } else { addons::ready() } }));
     let _ = SetWindowSubclass(edit, Some(edit_proc), 1, 0);

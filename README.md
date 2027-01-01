@@ -41,11 +41,15 @@ Most browsers bring a whole web engine with them. Feather uses the one that is a
 
 ### Your colours
 
+Pick a theme, an accent colour and how bright it should be. Everything changes as you click.
+
 <img src="docs/themes.webp" width="760" alt="Changing themes in the first start">
 
 ### Downloads that do not give up
 
-<img src="docs/downloads.png" width="620" alt="The downloads list">
+Internet gone in the middle of a download? Feather waits, tries again by itself,<br>and goes on where it stopped instead of starting over.
+
+<img src="docs/downloads.webp" width="620" alt="A download is cut off, goes on by itself and finishes">
 
 </div>
 

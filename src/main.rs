@@ -45,7 +45,7 @@ impl Down { /** Not over yet, so its tab must stay awake. */ pub fn open(&self) 
 pub enum Later { Close(u64), Crashed(u64), Lost, Set(u64, String), Do(Box<dyn FnOnce()>) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Hit { None, Tab(usize), Shut(usize), Sound(usize), New, Back, Forward, Reload, Star, Menu, Down, Retry, Min, Max, Exit, Address }
+enum Hit { None, Tab(usize), Shut(usize), Sound(usize), New, Back, Forward, Reload, Star, Menu, Down, Retry, Fresh, Min, Max, Exit, Address }
 
 pub struct App {
     pub hwnd: HWND, edit: HWND, list: HWND, pub tabs: Vec<Tab>, at: usize, next: u64, closed: Vec<(String, String)>,
@@ -166,6 +166,8 @@ fn field(a: &App, w: i32) -> RECT {
 /// Whether the downloads button shows: once something was downloaded in this session.
 static DOWN: AtomicBool = AtomicBool::new(false);
 fn edge(w: i32) -> i32 { (w - px(if DOWN.load(Ordering::Relaxed) { 92 } else { 52 })).max(px(140)) }
+/// The news of an update, on the start page under the tabs. In a low window it moves up, clear of the greeting.
+fn fresh_box(a: &App, w: i32) -> RECT { let half = px(130).min(w / 2 - px(50)); let top = px(70).min(field(a, w).top - px(88) - px(36)).max(px(TABS + 2)); RECT { left: w / 2 - half, top, right: w / 2 + half, bottom: top + px(36) } }
 fn retry_box(a: &App, w: i32) -> RECT { let y = px(TABS + BAR) + (a.high - px(TABS + BAR)) * 42 / 100 + px(50); RECT { left: w / 2 - px(62), top: y, right: w / 2 + px(62), bottom: y + px(40) } }
 /// Pinned tabs come first, small and always in sight; the others share the room behind them.
 fn pins(a: &App) -> usize { a.tabs.iter().take_while(|t| t.pin).count() }
@@ -187,6 +189,7 @@ fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >=
 fn hit(a: &App, x: i32, y: i32, w: i32) -> Hit {
     for h in [Hit::Exit, Hit::Max, Hit::Min, Hit::Back, Hit::Forward, Hit::Reload, Hit::Star, Hit::Down, Hit::Menu] { if inside(&place(h, w), x, y) && !(h == Hit::Star && (a.home() || a.finding)) && !(h == Hit::Down && !DOWN.load(Ordering::Relaxed)) { return h; } }
     if a.broken() && inside(&retry_box(a, w), x, y) { return Hit::Retry; }
+    if a.home() && a.fresh.is_some() && inside(&fresh_box(a, w), x, y) { return Hit::Fresh; }
     if inside(&field(a, w), x, y) { return Hit::Address; }
     if inside(&new_box(a, w), x, y) { return Hit::New; }
     if x >= new_box(a, w).left { return Hit::None; }
@@ -276,6 +279,7 @@ fn draw(h: HWND, to: HDC) { unsafe {
                 let hello = if a.private { "Private window" } else { greeting(GetLocalTime().wHour) };
                 text(d, RECT { left: 0, top: f.top - px(84), right: w, bottom: f.top - px(24) }, hello, k.ink, a.big, DT_CENTER);
                 text(d, RECT { left: f.left + px(18), top: f.top, right: f.left + px(50), bottom: f.bottom }, "\u{E721}", k.soft, a.glass, DT_LEFT);
+                if let Some(v) = &a.fresh { let q = fresh_box(a, w); cv.round(&q, px(18), if a.hot == Hit::Fresh { k.hot } else { k.front }); text(d, q, &format!("Feather {v} is ready!"), k.ink, a.font, DT_CENTER); }
                 let note = a.trouble.as_deref().or(a.private.then_some("History, cookies and logins are forgotten when it closes.")); if let Some(n) = note { text(d, RECT { left: px(20), top: f.bottom + px(16), right: w - px(20), bottom: f.bottom + px(46) }, n, k.soft, a.font, DT_CENTER); }
             }
             let _ = BitBlt(to, 0, 0, w, high, Some(d), 0, 0, SRCCOPY);
@@ -678,7 +682,7 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             if app(|a| a.drag.take()).is_some() { let _ = ReleaseCapture(); return LRESULT(0); }
             let id = app(|a| a.current().id);
             match app(|a| hit(a, x, y, c.right)) {
-                Hit::Shut(i) => close(i), Hit::Sound(i) => mute(i), Hit::New => { new_tab(HOME, None, true, None); } Hit::Back => engine::travel(id, -1), Hit::Forward => engine::travel(id, 1), Hit::Reload => reload(false), Hit::Star => star(), Hit::Down => bubble::toggle(), Hit::Retry => reload(true), Hit::Menu => if !app(|a| std::mem::take(&mut a.skip)) { menu() },
+                Hit::Shut(i) => close(i), Hit::Sound(i) => mute(i), Hit::New => { new_tab(HOME, None, true, None); } Hit::Back => engine::travel(id, -1), Hit::Forward => engine::travel(id, 1), Hit::Reload => reload(false), Hit::Star => star(), Hit::Down => bubble::toggle(), Hit::Retry => reload(true), Hit::Fresh => again(Again::Update), Hit::Menu => if !app(|a| std::mem::take(&mut a.skip)) { menu() },
                 Hit::Min => pictured(move || { let _ = ShowWindow(h, SW_MINIMIZE); }), Hit::Max => { let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); } Hit::Exit => { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } _ => {}
             }
             return LRESULT(0);

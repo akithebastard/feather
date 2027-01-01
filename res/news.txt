@@ -1,0 +1,3 @@
+1.0.3	After an update, this box tells you what is new.
+1.0.2	The list under the address box goes away one second after your mouse leaves it, and no longer gets stuck.
+1.0.1	A bar on the home page tells you when a new version is ready. One click installs it.

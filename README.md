@@ -80,6 +80,6 @@ All of Feather is here, the browser and the installer, under the [MIT licence](L
   ```
 
   The installer contains the finished browser, so that one comes first.
-- **Releasing your own version?** Put your repository into `OWN` in `src/addons.rs`, because that is where Feather looks for updates. Every release needs a `Feather.exe` and a tag like `v1.0.1`.
+- **Releasing your own version?** Put your repository into `OWN` in `src/addons.rs`, because that is where Feather looks for updates. Every release needs a `Feather.exe`, a tag like `v1.0.1`, and a line in `res/news.txt`, which people see after the update.
 
 <sub>Feather is not connected to Microsoft, Google, YouTube or Roblox. uBlock Origin Lite, SponsorBlock and BTRoblox belong to their makers and are downloaded from them. WebView2Loader.dll is © Microsoft, see [res/WebView2-LICENSE.txt](res/WebView2-LICENSE.txt).</sub>

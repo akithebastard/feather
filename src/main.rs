@@ -872,7 +872,7 @@ fn main() -> Result<()> { unsafe {
     let mut big = false;
     if let Some((r, b)) = last_place() { let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER); big = b; }
     let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-    let _ = ShowWindow(h, if big { SW_SHOWMAXIMIZED } else { SW_SHOW });
+    let _ = ShowWindow(h, if big { SW_SHOWMAXIMIZED } else { SW_SHOW }); let _ = SetForegroundWindow(h);
     if any && !url.is_empty() { new_tab(&store::to_url(&url), None, true, None); } else { select(app(|a| a.at)); if app(|a| a.home()) { focus_address(); } }
     if setup && !url.is_empty() { new_tab(WELCOME, None, true, None); }
     SetTimer(Some(h), 1, 2000, None); photo::tidy(false);
@@ -882,7 +882,7 @@ fn main() -> Result<()> { unsafe {
     if !private {
         let t = GetLocalTime(); backup::save(&format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay));
         // The place of the program is asked for first: once renamed, Windows gives the old one's.
-        if let (Some(what), Ok(me)) = (app(|a| a.again.take()), std::env::current_exe()) { match what { Again::Update => { let _ = addons::install(); } Again::Restore(d) => { let _ = backup::restore(&d); } } let _ = std::process::Command::new(me).spawn(); }
+        if let (Some(what), Ok(me)) = (app(|a| a.again.take()), std::env::current_exe()) { match what { Again::Update => { let _ = addons::install(); } Again::Restore(d) => { let _ = backup::restore(&d); } } if let Ok(new) = std::process::Command::new(me).spawn() { let _ = AllowSetForegroundWindow(new.id()); } } // another program is in front by now; the click that asked for this was ours, so we may pass the place on
     }
     Ok(())
 } }

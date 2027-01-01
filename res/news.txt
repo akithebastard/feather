@@ -1,3 +1,5 @@
+1.0.8
+	The download bar has round ends like everything else.
 1.0.7
 	Light YouTube: liking, disliking or replying to a comment no longer flashes the video.
 1.0.6

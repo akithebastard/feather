@@ -33,10 +33,10 @@ Most browsers bring a whole web engine with them. Feather uses the one that is a
 | **Yours** | Themes, accent colours, brightness, fonts, or your own picture, with colours that match it by themselves. |
 | **Calm Google** | If you like, Google shows only links: no AI answers, no shopping boxes. |
 | **Light YouTube** | An optional simpler YouTube that needs about a third less memory. |
-| **Small YouTube player** | Optional. Plays videos in Feather's own tiny player instead of YouTube's page, with suggestions, comments and likes, for a small part of the memory. The settings say what you give up. |
+| **Small YouTube player** | Optional. Plays videos in Feather's own tiny player instead of YouTube's page, with suggestions, comments and likes, for a small part of the memory. Right-click the video to loop it or to pop it out into a small window that stays on top; *Share* copies the link, from the start or from this moment. The settings say what you give up. |
 | **Downloads** | Progress, speed and time left under one button. A download that was cut off goes on by itself. |
-| **Passwords** | Saved and filled in for you, locked to your Windows account. |
-| **Bookmarks** | In a bar on new tabs, always, or never. Name, address and icon can be changed. |
+| **Passwords** | Saved and filled in for you, also in login boxes that come from another site, locked to your Windows account. |
+| **Bookmarks** | In a bar on new tabs, always, or never. Name, address and icon can be changed, a bookmark can be just its icon, and folders keep them together. |
 | **Moving in** | Brings history and bookmarks from Firefox, Chrome, Edge and Brave, and passwords from a file. |
 | **And the rest** | Private windows, pinned tabs, picture in picture, zoom that is remembered per website, backups, updates. |
 

@@ -1,3 +1,11 @@
+1.2.0
+	Right-click a video in the small player: Loop, or Miniplayer, a little window that stays on top of everything.
+	Share in the small player opens a box with the link, and Start at, for a link that begins at this moment.
+	Bookmark folders: right-click a bookmark and choose Put in a folder. A bookmark without a name is only its icon.
+	Suggestions while typing can be turned off in Settings, separately for past searches and pages and for bookmarks.
+	Passwords are saved and filled in login boxes inside a page too.
+	The volume slider opens upwards where the player is narrow. Ctrl+F searches the small player's page as well.
+	Fixed: a video opened near its end could get stuck, Sign in in the small player did nothing, and Google's sign-in box could freeze the window. That box no longer opens; the sites' own Google buttons stay.
 1.1.2
 	These patch notes scroll smoothly now, and the bar on the right can be dragged.
 1.1.1

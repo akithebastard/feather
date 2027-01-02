@@ -51,14 +51,17 @@ pub fn cookies(web: &ICoreWebView2, then: impl FnOnce(String) + 'static) {
     if unsafe { web.cast::<ICoreWebView2_2>().and_then(|w| w.CookieManager()).and_then(|m| m.GetCookies(w!("https://www.youtube.com/"), &done)) }.is_err() { if let Some(t) = then.take() { t(String::new()); } }
 }
 /// The same for a player that started without a page. The engine starts for it if it must, and ends again.
-pub fn login(id: u64) { let _w = crate::of_tab(id); if let Some(v) = app(|a| a.all().find_map(|t| t.view.clone())) { return cookies(&v.web, move |s| crate::later(crate::Later::Do(Box::new(move || crate::film::lend(id, s))))); } if app(|a| a.private) { return crate::film::lend(id, String::new()); } spare(); borrow(id, 100); }
+pub fn login(id: u64) { let _w = crate::of_tab(id); // A tab that is put away never answers.
+    let up = |v: &View| unsafe { let mut s = BOOL(0); v.web.cast::<ICoreWebView2_3>().is_ok_and(|w| w.IsSuspended(&mut s).is_ok()) && !s.as_bool() }; if let Some(v) = app(|a| a.all().filter_map(|t| t.view.clone()).collect::<Vec<_>>()).into_iter().find(up) { return cookies(&v.web, move |s| crate::later(crate::Later::Do(Box::new(move || crate::film::lend(id, s))))); } if app(|a| a.private) { return crate::film::lend(id, String::new()); } spare(); borrow(id, 100); }
 fn borrow(id: u64, left: u32) { let _w = crate::of_tab(id); match SPARE.with(|s| s.borrow().1.as_ref().map(|c| c.0.clone())) { Some(c) => match unsafe { c.CoreWebView2() } { Ok(w) => cookies(&w, move |s| crate::later(crate::Later::Do(Box::new(move || { crate::film::lend(id, s); let _w = crate::of_tab(id); drop_spare(0); })))), Err(_) => crate::film::lend(id, String::new()) }, None if left > 0 => crate::later_in(100, move || borrow(id, left - 1)), None => crate::film::lend(id, String::new()) } }
 pub fn drop_spare(after: u64) { if let Some(c) = SPARE.with(|s| s.borrow_mut().1.take_if(|x| x.1.elapsed().as_secs() >= after)) { unsafe { let _ = c.0.Close(); } quit_if_unused(); } }
 fn start() {
     if app(|a| std::mem::replace(&mut a.starting, true)) { return; }
     if !app(|a| a.private) { addons::put_in_place(false); vault::adopt(&store::home().join("engine").join("EBWebView")); }
     let opts = CoreWebView2EnvironmentOptions::default();
-    unsafe { opts.set_are_browser_extensions_enabled(true); opts.set_is_custom_crash_reporting_enabled(true); /* crash reports stay on this PC */ if let Ok(f) = std::env::var("FEATHER_FLAGS") { opts.set_additional_browser_arguments(f); } } // the variable is for tests
+    unsafe { opts.set_are_browser_extensions_enabled(true); opts.set_is_custom_crash_reporting_enabled(true); /* crash reports stay on this PC */ }
+    // FedCM is Google's "use this site with Google" box: while it is open it and the window take the keys from each other forever, and no click gets through. Sites without it show their own button.
+    unsafe { opts.set_additional_browser_arguments(format!("--disable-features=FedCm {}", std::env::var("FEATHER_FLAGS").unwrap_or_default())); } // the variable is for tests
     let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
         let Some(env) = env else { return failed(hr) };
         let wait: Vec<u64> = app(|a| { a.starting = false; a.env = Some(env.clone()); a.all().filter(|t| t.waking).map(|t| t.id).collect() });
@@ -103,10 +106,11 @@ fn ready(id: u64, ctl: &ICoreWebView2Controller) -> Result<()> { unsafe {
         if s == "V" { crate::later(crate::Later::Do(Box::new(move || crate::unveil(id)))); return Ok(()); } // the page has painted
         if s == "S" { spare(); return Ok(()); } // the mouse is on a link that opens a new tab
         // From login.js; the engine says which site it came from.
-        if let Some(w) = s.strip_prefix("W|") { if let Some(site) = vault::site(&take(|p| a.Source(p))) { let w: Vec<String> = w.split('\x1f').map(String::from).collect(); crate::later(crate::Later::Do(Box::new(move || crate::login_said(id, site, &w)))); } return Ok(()); }
+        if let Some(w) = s.strip_prefix("W|") { if let Some(site) = vault::site(&take(|p| a.Source(p))) { let w: Vec<String> = w.split('\x1f').map(String::from).collect(); crate::later(crate::Later::Do(Box::new(move || crate::login_said(id, site, None, &w)))); } return Ok(()); }
         // Only our own pages know the key, and only while it is what the tab shows.
         if let Some((key, what)) = s.split_once('|') { if tab(id, |t| t.url.starts_with("web:")) == Some(true) && app(|a| a.key == key) { crate::later(crate::Later::Set(id, what.into())); } } Ok(())
     })), &mut token)?;
+    if let Ok(w) = web.cast::<ICoreWebView2_4>() { w.add_FrameCreated(&FrameCreatedEventHandler::create(Box::new(move |_, a| { if let Some(f) = a.and_then(|a| a.Frame().ok()) { frame(id, &f); } Ok(()) })), &mut token)?; }
     web.AddScriptToExecuteOnDocumentCreated(WATCH, None)?; web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(include_str!("login.js")), None)?;
 
     web.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |w, _| { let _w = crate::of_tab(id);
@@ -297,17 +301,26 @@ fn entries(all: &ICoreWebView2ContextMenuItemCollection) -> Vec<Entry> { unsafe 
 fn context(all: &[Entry], at: POINT) -> Option<i32> { let i = panel::popup(&all.iter().enumerate().map(|(i, e)| (if e.on { i + 1 } else { 0 }, e.text.clone())).collect::<Vec<_>>(), at); let e = all.get(i.checked_sub(1)?)?; if e.under.is_empty() { Some(e.id) } else { context(&e.under, at) } }
 
 // ---- find on page ----
-pub fn find(id: u64, term: &str) { let _ = (|| -> Result<()> { unsafe {
+pub fn find(id: u64, term: &str) { if crate::film::find_in(id, 0, term) { return; } let _ = (|| -> Result<()> { unsafe {
     let (Some(v), Some(env)) = (view(id), app(|a| a.env.clone())) else { return Ok(()) }; let f = match tab(id, |t| t.finder.clone()).flatten() { Some(f) => f, None => {
         let f = v.web.cast::<ICoreWebView2_28>()?.Find()?; let mut token = 0; let count = move |f: Option<ICoreWebView2Find>| { let _w = crate::of_tab(id); if let Some(f) = f { let (mut n, mut i) = (0, 0); let _ = f.MatchCount(&mut n); let _ = f.ActiveMatchIndex(&mut i); app(|a| a.found = (i.max(0), n.max(0))); redraw(); } Ok(()) };
         f.add_MatchCountChanged(&FindMatchCountChangedEventHandler::create(Box::new(move |f, _| count(f))), &mut token)?; f.add_ActiveMatchIndexChanged(&FindActiveMatchIndexChangedEventHandler::create(Box::new(move |f, _| count(f))), &mut token)?; tab(id, |t| t.finder = Some(f.clone())); f } };
     app(|a| a.found = (0, 0)); if term.is_empty() { redraw(); return f.Stop(); } let o = env.cast::<ICoreWebView2Environment15>()?.CreateFindOptions()?; o.SetFindTerm(&HSTRING::from(term))?; o.SetSuppressDefaultFindDialog(true)?; o.SetShouldHighlightAllMatches(true)?; f.Start(&o, &FindStartCompletedHandler::create(Box::new(|_| Ok(()))))
 } })(); }
-pub fn find_step(id: u64, back: bool) { if let Some(f) = tab(id, |t| t.finder.clone()).flatten() { unsafe { let _ = if back { f.FindPrevious() } else { f.FindNext() }; } } }
+pub fn find_step(id: u64, back: bool) { if crate::film::find_in(id, if back { -1 } else { 1 }, "") { return; } if let Some(f) = tab(id, |t| t.finder.clone()).flatten() { unsafe { let _ = if back { f.FindPrevious() } else { f.FindNext() }; } } }
 /// Runs our script in a page, but only while it still shows that site.
-pub fn run_on(id: u64, site: &str, js: &str, then: impl FnOnce(String) + 'static) { if let Some(v) = view(id) { let js = format!("(()=>{{if(location.origin!=={})return 'gone';{js}}})()", quote(site)); unsafe { let _ = v.web.ExecuteScript(&HSTRING::from(js), &ExecuteScriptCompletedHandler::create(Box::new(move |_, s| { then(s); Ok(()) }))); } } }
+pub fn run_on(id: u64, site: &str, frame: Option<&ICoreWebView2Frame2>, js: &str, then: impl FnOnce(String) + 'static) { if let Some(v) = view(id) {
+    let js = HSTRING::from(format!("(()=>{{if(location.origin!=={0}||self!==top&&self.origin!=={0})return 'gone';{js}}})()", quote(site))); let done = ExecuteScriptCompletedHandler::create(Box::new(move |_, s| { then(s); Ok(()) })); unsafe { let _ = match frame { Some(f) => f.ExecuteScript(&js, &done), None => v.web.ExecuteScript(&js, &done) }; }
+} }
+/// Listens to the login fields of a frame, and of the frames in it.
+fn frame(id: u64, f: &ICoreWebView2Frame) { unsafe { let mut token = 0;
+    if let Ok(f) = f.cast::<ICoreWebView2Frame2>() { let _ = f.add_WebMessageReceived(&FrameWebMessageReceivedEventHandler::create(Box::new(move |f, a| { let (Some(f), Some(a)) = (f.and_then(|f| f.cast().ok()), a) else { return Ok(()) };
+        let s = take(|p| a.TryGetWebMessageAsString(p)); if let (Some(w), Some(site)) = (s.strip_prefix("W|"), vault::site(&take(|p| a.Source(p)))) { let w: Vec<String> = w.split('\x1f').map(String::from).collect(); let _w = crate::of_tab(id); crate::later(crate::Later::Do(Box::new(move || crate::login_said(id, site, Some(f), &w)))); } Ok(())
+    })), &mut token); }
+    if let Ok(f) = f.cast::<ICoreWebView2Frame7>() { let _ = f.add_FrameCreated(&FrameChildFrameCreatedEventHandler::create(Box::new(move |_, a| { if let Some(f) = a.and_then(|a| a.Frame().ok()) { frame(id, &f); } Ok(()) })), &mut token); }
+} }
 /// The page's biggest video in the engine's own small window on top, or back into the page. It is the same video in the same process.
-pub fn small_video(id: u64) { if let Some(v) = view(id) {
+pub fn small_video(id: u64) { if crate::film::small(id) { return; } if let Some(v) = view(id) {
     let js = "(async()=>{const d=document;if(d.pictureInPictureElement)return void await d.exitPictureInPicture();const s=e=>{const r=e.getBoundingClientRect();return r.width*r.height*(e.paused?1:9)},v=[...d.querySelectorAll('video')].filter(e=>e.readyState).sort((a,b)=>s(b)-s(a))[0];if(!v)return 'none';v.disablePictureInPicture=false;await v.requestPictureInPicture()})().catch(e=>'none')";
     // Pages may only do this right after a click, so it is run as one.
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, s| { let _w = crate::of_tab(id); if s.contains("\"none\"") { crate::later(crate::Later::Do(Box::new(|| panel::tip("No video to show here", true)))); } Ok(()) }));

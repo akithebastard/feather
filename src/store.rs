@@ -86,7 +86,7 @@ pub fn encrypted(url: &str) -> Option<String> {
 pub fn bookmarks() -> Vec<Page> { pages("bookmarks.txt") }
 pub fn toggle_bookmark(url: &str, title: &str) -> bool {
     let mut b = bookmarks(); let had = b.len(); b.retain(|p| p.url != url);
-    let added = b.len() == had; if added { b.push(Page { url: clean(url), title: clean(title) }); } else { own_icon(url, url, "-"); }
+    let added = b.len() == had; if added { b.push(Page { url: clean(url), title: clean(title) }); } else { own_icon(url, url, "-"); put_in(url, ""); }
     replace("bookmarks.txt", &b.iter().map(|p| format!("{}\t{}\n", p.url, p.title)).collect::<String>()); added
 }
 /// The pictures the user gave to bookmarks: the address and a small PNG in hex digits.
@@ -96,14 +96,21 @@ fn own_icon(old: &str, new: &str, icon: &str) {
     let mut all = own_icons(); let had = all.remove(old); let now = match icon { "" => had.clone(), "-" => None, i => Some(i.to_string()) }; if old == new && had == now { return; }
     if let Some(i) = now { all.insert(new.into(), i); } replace("mark-icons.txt", &all.iter().map(|(u, i)| format!("{u}\t{i}\n")).collect::<String>());
 }
+/// The folder of each bookmark that is in one. A folder is only a name here, so it is gone with its last bookmark.
+pub fn folders() -> std::collections::HashMap<String, String> { read("mark-folders.txt").lines().filter_map(|l| l.split_once('\t')).map(|(u, f)| (u.to_string(), f.to_string())).collect() }
+fn keep_folders(all: std::collections::HashMap<String, String>) { replace("mark-folders.txt", &all.iter().map(|(u, f)| format!("{u}\t{f}\n")).collect::<String>()); }
+/// Puts a bookmark into a folder; an empty name takes it out.
+pub fn put_in(url: &str, folder: &str) { let f: String = clean(folder.trim()).chars().take(40).collect(); let mut all = folders(); let had = all.remove(url); if !f.is_empty() { all.insert(url.into(), f.clone()); } if had.unwrap_or_default() != f { keep_folders(all); } }
+/// Gives a folder another name; an empty one takes it apart.
+pub fn name_folder(old: &str, new: &str) { let new: String = clean(new.trim()).chars().take(40).collect(); let mut all = folders(); if new.is_empty() { all.retain(|_, f| f != old); } else { for f in all.values_mut().filter(|f| *f == old) { *f = new.clone(); } } keep_folders(all); }
 /// Changes a bookmark where it is; the new address comes back.
-pub fn change_bookmark(old: &str, url: &str, title: &str, icon: &str) -> Result<String, &'static str> {
+pub fn change_bookmark(old: &str, url: &str, title: &str, icon: &str, folder: &str) -> Result<String, &'static str> {
     let url = clean(url.trim()); let url = if url.contains("://") { url } else { format!("https://{url}") };
     if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(char::is_whitespace) || url.split('/').nth(2).and_then(|h| h.rsplit_once(':')).is_some_and(|(_, p)| !p.ends_with(']') && !p.chars().all(|c| c.is_ascii_digit())) || crate::panel::host(&url).is_empty() { return Err("That is not a web address."); }
     if !(icon.is_empty() || icon == "-" || icon.len() < 24_000 && icon.len() % 2 == 0 && icon.starts_with("89504e47") && icon.chars().all(|c| c.is_ascii_hexdigit())) { return Err("This picture cannot be used."); }
     let mut b = bookmarks(); if url != old && b.iter().any(|p| p.url == url) { return Err("You already have a bookmark with this address."); }
     let Some(p) = b.iter_mut().find(|p| p.url == old) else { return Err("This bookmark is not there any more.") }; *p = Page { url: url.clone(), title: clean(title.trim()) };
-    replace("bookmarks.txt", &b.iter().map(|p| format!("{}\t{}\n", p.url, p.title)).collect::<String>()); own_icon(old, &url, icon); Ok(url)
+    replace("bookmarks.txt", &b.iter().map(|p| format!("{}\t{}\n", p.url, p.title)).collect::<String>()); own_icon(old, &url, icon); if old != url { put_in(old, ""); } put_in(&url, folder); Ok(url)
 }
 /// Adds those that are not there yet; says how many.
 pub fn add_bookmarks(new: Vec<Page>) -> usize {
@@ -185,11 +192,12 @@ mod tests {
         assert!(toggle_bookmark("https://a", "A")); assert!(!toggle_bookmark("https://a", "A")); assert!(bookmarks().is_empty());
         for (u, t) in [("https://www.youtube.com/", "YouTube"), ("https://x.com/", "<b>"), ("https://www.youtube.com/", "YouTube"), ("file:///c", "no")] { visited(u, t); }
         let h = history(); assert_eq!((h.len(), h[0].1), (2, 2)); assert_eq!(suggest("you", &h)[0].0, "https://www.youtube.com/"); assert!(suggest("zzz", &h).is_empty()); assert_eq!(escape("<b>\""), "&lt;b>&quot;"); assert_eq!(visits(9).len(), 3); forget("https://x.com/"); assert_eq!(visits(9).len(), 1); visited("https://x.com/", "<b>");
+        toggle_bookmark("https://f/1", "one"); put_in("https://f/1", " My\tthings "); assert_eq!(folders()["https://f/1"], "My things"); change_bookmark("https://f/1", "https://f/2", "", "", "My things").unwrap(); assert_eq!((folders().len(), &*folders()["https://f/2"], &*bookmarks()[0].title), (1, "My things", "")); name_folder("My things", "B"); assert_eq!(folders()["https://f/2"], "B"); name_folder("B", ""); assert!(folders().is_empty()); put_in("https://f/2", "C"); toggle_bookmark("https://f/2", ""); assert!(folders().is_empty() && bookmarks().is_empty());
         let png = "89504e470d0a"; toggle_bookmark("https://m/1", "one"); toggle_bookmark("https://m/2", "two");
-        assert_eq!(change_bookmark("https://m/1", " m.rs/x ", " a\tb ", png).unwrap(), "https://m.rs/x"); assert_eq!((&*bookmarks()[0].url, &*bookmarks()[0].title, bookmarks().len()), ("https://m.rs/x", "a b", 2)); assert_eq!(own_icons()["https://m.rs/x"], png);
-        assert_eq!(change_bookmark("https://m.rs/x", "https://m/3", "c", "").unwrap(), "https://m/3"); assert_eq!((own_icons().len(), &*own_icons()["https://m/3"]), (1, png));
-        for (u, i) in [("https://m/2", ""), ("javascript:alert(1)", ""), ("javascript://x", ""), ("a b", ""), ("", ""), ("https://m/3", "89504e47zz"), ("https://m/3", "414243")] { assert!(change_bookmark("https://m/3", u, "t", i).is_err(), "{u} {i}"); } assert!(change_bookmark("https://gone", "https://g", "", "").is_err());
-        assert_eq!(change_bookmark("https://m/3", "localhost:3000/a", "c", "").unwrap(), "https://localhost:3000/a"); change_bookmark("https://localhost:3000/a", "http://[::1]/", "c", "").unwrap(); change_bookmark("http://[::1]/", "https://m/3", "c", "").unwrap(); change_bookmark("https://m/3", "https://m/3", "c", "-").unwrap(); assert!(own_icons().is_empty()); change_bookmark("https://m/3", "https://m/3", "c", png).unwrap(); toggle_bookmark("https://m/3", ""); assert!(own_icons().is_empty()); toggle_bookmark("https://m/2", "");
+        assert_eq!(change_bookmark("https://m/1", " m.rs/x ", " a\tb ", png, "").unwrap(), "https://m.rs/x"); assert_eq!((&*bookmarks()[0].url, &*bookmarks()[0].title, bookmarks().len()), ("https://m.rs/x", "a b", 2)); assert_eq!(own_icons()["https://m.rs/x"], png);
+        assert_eq!(change_bookmark("https://m.rs/x", "https://m/3", "c", "", "").unwrap(), "https://m/3"); assert_eq!((own_icons().len(), &*own_icons()["https://m/3"]), (1, png));
+        for (u, i) in [("https://m/2", ""), ("javascript:alert(1)", ""), ("javascript://x", ""), ("a b", ""), ("", ""), ("https://m/3", "89504e47zz"), ("https://m/3", "414243")] { assert!(change_bookmark("https://m/3", u, "t", i, "").is_err(), "{u} {i}"); } assert!(change_bookmark("https://gone", "https://g", "", "", "").is_err());
+        assert_eq!(change_bookmark("https://m/3", "localhost:3000/a", "c", "", "").unwrap(), "https://localhost:3000/a"); change_bookmark("https://localhost:3000/a", "http://[::1]/", "c", "", "").unwrap(); change_bookmark("http://[::1]/", "https://m/3", "c", "", "").unwrap(); change_bookmark("https://m/3", "https://m/3", "c", "-", "").unwrap(); assert!(own_icons().is_empty()); change_bookmark("https://m/3", "https://m/3", "c", png, "").unwrap(); toggle_bookmark("https://m/3", ""); assert!(own_icons().is_empty()); toggle_bookmark("https://m/2", "");
         let p = |u: &str| Page { url: u.into(), title: "t".into() }; assert_eq!((add_bookmarks(vec![p("https://a"), p("https://a"), p("https://b")]), add_bookmarks(vec![p("https://b")])), (2, 0));
         assert_eq!((add_history(vec![(p("https://old"), 5)]), add_history(vec![(p("https://old"), 5)])), (1, 0)); assert_eq!(history().last().unwrap().0.url, "https://old"); assert_eq!(history().len(), 3);
         fs::remove_dir_all(d).unwrap();

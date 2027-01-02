@@ -33,10 +33,10 @@ pub struct Tab {
     pub id: u64, pub url: String, pub title: String, pub view: Option<View>, pub waking: bool, pub seen: Instant, pub place: Option<Place>, pub trail: store::Trail,
     pub loading: bool, pub audio: bool, pub muted: bool, pub capture: bool, pub stay: bool, pub pin: bool, /** Chosen with Ctrl, to close several at once. */ pub picked: bool, pub icon: Option<icon::Icon>, pub opener: Option<Opener>, pub tried: bool, pub retry: bool, /** The unencrypted address for which the encrypted one is being tried. */ pub up: Option<String>, /** How often that happened before a page came, as two sites can lead to each other forever. */ pub hops: u8,
     /// Opened by a site, so an empty address is its page and not our start page.
-    pub site: bool, pub broken: Option<String>, /** The small player, when it shows a video instead of a page. */ pub film: Option<film::Player>, /** The video whose real page was asked for. */ pub page: Option<String>, pub away: Option<Instant>, pub plain: Option<Instant>, /** Opened again after a sleep and there. */ pub back: bool, pub dialogs: u32, pub script: String, pub finder: Option<ICoreWebView2Find>, who: Option<(String, String)>, sent: Option<(String, String, String, Instant)>,
+    pub site: bool, pub broken: Option<String>, /** The small player, when it shows a video instead of a page. */ pub film: Option<film::Player>, /** The video whose real page was asked for. */ pub page: Option<String>, pub away: Option<Instant>, pub plain: Option<Instant>, /** Opened again after a sleep and there. */ pub back: bool, pub dialogs: u32, pub script: String, pub finder: Option<ICoreWebView2Find>, who: Option<(String, String)>, sent: Option<(String, String, String, Instant)>, /** The frame that login was in, if not in the page itself. */ within: Option<ICoreWebView2Frame2>,
 }
 impl Tab {
-    fn new(id: u64, url: &str, title: &str, slept: bool) -> Tab { Tab { id, url: url.into(), title: title.into(), view: None, waking: false, seen: Instant::now(), place: None, trail: store::Trail { slept, ..Default::default() }, loading: false, audio: false, muted: false, capture: false, stay: false, pin: false, picked: false, icon: None, opener: None, tried: false, retry: false, up: None, hops: 0, site: false, broken: None, film: None, page: None, away: None, plain: None, back: false, dialogs: 0, script: String::new(), finder: None, who: None, sent: None } }
+    fn new(id: u64, url: &str, title: &str, slept: bool) -> Tab { Tab { id, url: url.into(), title: title.into(), view: None, waking: false, seen: Instant::now(), place: None, trail: store::Trail { slept, ..Default::default() }, loading: false, audio: false, muted: false, capture: false, stay: false, pin: false, picked: false, icon: None, opener: None, tried: false, retry: false, up: None, hops: 0, site: false, broken: None, film: None, page: None, away: None, plain: None, back: false, dialogs: 0, script: String::new(), finder: None, who: None, sent: None, within: None } }
     /// The start page, which needs no engine.
     pub fn home(&self) -> bool { self.url == HOME && !self.site }
 }
@@ -83,6 +83,8 @@ pub fn enter(h: HWND) -> Option<At> {
 }
 /// Goes to the window that has this tab.
 pub fn of_tab(id: u64) -> Option<At> { enter(app(|a| if a.tabs.iter().any(|t| t.id == id) { Some(a.hwnd) } else { a.others.iter().find(|w| w.tabs.iter().any(|t| t.id == id)).map(|w| w.hwnd) })?) }
+/// Brings the tab and its window to the front.
+fn in_front(id: u64) { later(Later::Do(Box::new(move || { let _w = of_tab(id); let Some((h, i)) = app(|a| a.tabs.iter().position(|t| t.id == id).map(|i| (a.hwnd, i))) else { return }; select(i); unsafe { if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } let _ = SetForegroundWindow(h); } }))); }
 fn each(f: impl Fn()) { for h in app(|a| [a.hwnd].into_iter().chain(a.others.iter().map(|w| w.hwnd)).collect::<Vec<_>>()) { let _w = enter(h); f(); } }
 
 #[derive(Clone, Copy)]
@@ -234,12 +236,14 @@ pub fn head(a: &App) -> i32 { px(TABS + BAR) + if a.prefs.marks == 2 && !a.shelf
 /// The places of the bookmarks that fit. When some do not, the last place is for the button to all of them.
 fn shelf(a: &App, w: i32) -> Vec<RECT> {
     let mut v = vec![]; if a.prefs.marks == 0 || a.prefs.marks == 1 && !a.home() { return v; } let (mut x, top) = (px(8), px(TABS + BAR) + px(2));
-    for (i, s) in a.shelf.iter().enumerate() { let t = px((s.2 + 40).min(180)); if x + t > w - px(if i + 1 == a.shelf.len() { 8 } else { 44 }) { v.push(RECT { left: x, top, right: x + px(32), bottom: top + px(28) }); break; } v.push(RECT { left: x, top, right: x + t, bottom: top + px(28) }); x += t + px(2); } v
+    for (i, s) in a.shelf.iter().enumerate() { let t = px(if s.0.title.is_empty() { 34 } else { (s.2 + 40).min(180) }); if x + t > w - px(if i + 1 == a.shelf.len() { 8 } else { 44 }) { v.push(RECT { left: x, top, right: x + px(32), bottom: top + px(28) }); break; } v.push(RECT { left: x, top, right: x + t, bottom: top + px(28) }); x += t + px(2); } v
 }
 /// Reads the bookmarks for the row under the address; needed after every change of them.
 fn shelve() {
     let new = if app(|a| a.prefs.marks) == 0 { vec![] } else { let (font, dpi) = app(|a| (a.font, a.dpi)); let (db, own) = (import::Icons::open(), store::own_icons());
-        store::bookmarks().into_iter().take(60).map(|p| { let i = own.get(&p.url).cloned().or_else(|| db.of(&panel::host(&p.url))).and_then(|i| import::picture(&i)); let n = panel::width(mark_name(&p), font) * 96 / dpi.max(1) + 2; (p, i, n) }).collect() };
+        // A folder stands where its first bookmark is. It has no address.
+        let (kept, mut had) = (store::folders(), std::collections::HashSet::new());
+        store::bookmarks().into_iter().filter_map(|p| match kept.get(&p.url) { Some(f) => had.insert(f.clone()).then(|| store::Page { url: String::new(), title: f.clone() }), None => Some(p) }).take(60).map(|p| { let i = own.get(&p.url).cloned().or_else(|| if p.url.is_empty() { None } else { db.of(&panel::host(&p.url)) }).and_then(|i| import::picture(&i)); let n = panel::width(mark_name(&p), font) * 96 / dpi.max(1) + 2; (p, i, n) }).collect() };
     app(|a| a.shelf = new);
 }
 /// Whether a place holds a bookmark and not the button to the others.
@@ -343,8 +347,8 @@ fn draw(h: HWND, to: HDC) { unsafe {
             if a.finding { text(d, RECT { left: f.right - px(110), right: f.right - px(18), ..f }, &if a.term.is_empty() { String::new() } else { format!("{} / {}", a.found.0, a.found.1) }, k.soft, a.font, DT_RIGHT); }
             if let Some(why) = &c.broken { let q = retry_box(a, w); text(d, RECT { left: 0, top: q.top - px(130), right: w, bottom: q.top - px(70) }, if c.up.is_some() { "This site is not secure" } else if c.retry { "Trying again…" } else { "This page did not open" }, k.ink, a.big, DT_CENTER); text(d, RECT { left: px(20), top: q.top - px(62), right: w - px(20), bottom: q.top - px(30) }, why, k.soft, a.font, DT_CENTER); cv.round(&q, px(20), k.mark); text(d, q, if c.up.is_some() { "Open anyway" } else { "Try again" }, panel::on(k.mark), a.font, DT_CENTER); }
             for (i, q) in shelf(a, w).iter().enumerate() { let on = named(q); if a.hot == if on { Hit::Mark(i) } else { Hit::More } { cv.round(q, px(8), k.hot); } if !on { text(d, *q, "\u{E712}", k.soft, a.icons, DT_CENTER); continue; }
-                let (p, icon, _) = &a.shelf[i]; let (ix, iy) = (q.left + px(8), (q.top + q.bottom - px(16)) / 2); if let Some(i) = icon { icon::draw(d, i, ix, iy); } else { let c = mark_name(p).chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string(); let b = RECT { left: ix, top: iy, right: ix + px(16), bottom: iy + px(16) }; cv.round(&b, px(5), k.front); text(d, b, &c, k.soft, a.small, DT_CENTER); }
-                text(d, RECT { left: ix + px(22), right: q.right - px(6), ..*q }, mark_name(p), k.ink, a.font, DT_LEFT); }
+                let (p, icon, _) = &a.shelf[i]; let (ix, iy) = (q.left + px(8), (q.top + q.bottom - px(16)) / 2); if p.url.is_empty() { text(d, RECT { left: q.left, right: q.left + px(32), ..*q }, "\u{E8B7}", k.soft, a.icons, DT_CENTER); } else if let Some(i) = icon { icon::draw(d, i, ix, iy); } else { let c = if p.title.is_empty() { panel::host(&p.url).trim_start_matches("www.").to_string() } else { p.title.clone() }.chars().find(|c| c.is_alphanumeric()).unwrap_or('•').to_uppercase().to_string(); let b = RECT { left: ix, top: iy, right: ix + px(16), bottom: iy + px(16) }; cv.round(&b, px(5), k.front); text(d, b, &c, k.soft, a.small, DT_CENTER); }
+                if !p.title.is_empty() { text(d, RECT { left: ix + px(22), right: q.right - px(6), ..*q }, &p.title, k.ink, a.font, DT_LEFT); } }
             if a.home() {
                 let hello = if a.private { "Private window" } else { greeting(GetLocalTime().wHour) };
                 text(d, RECT { left: 0, top: f.top - px(84), right: w, bottom: f.top - px(24) }, hello, k.ink, a.big, DT_CENTER);
@@ -371,7 +375,8 @@ fn focus_address() { let past = store::history(); let e = app(|a| { a.typing = t
 fn typed(e: HWND) -> String { unsafe { let mut b = vec![0u16; GetWindowTextLengthW(e) as usize + 1]; let n = GetWindowTextW(e, &mut b); String::from_utf16_lossy(&b[..n as usize]) } }
 fn hide_list() { let l = app(|a| { a.hints.clear(); a.sites.clear(); a.offer = None; a.pick = None; a.list }); unsafe { let _ = ShowWindow(l, SW_HIDE); } }
 fn suggest() {
-    let (e, h) = app(|a| (a.edit, a.hwnd)); let s = typed(e); let (n, new) = app(|a| { a.offer = None; a.hints = if s.is_empty() { store::bookmarks().into_iter().map(|p| (p.url, p.title)).collect() } else { store::suggest(&s, &a.past) }; a.pick = None; let mut new: Vec<String> = a.hints.iter().map(|x| panel::host(&x.0)).filter(|x| !a.sites.contains_key(x)).collect(); new.dedup(); (a.hints.len(), new) });
+    let (e, h) = app(|a| (a.edit, a.hwnd)); let s = typed(e); let (n, new) = app(|a| { a.offer = None; let marks = a.prefs.hint_marks;
+        a.hints = if s.is_empty() { if marks { store::bookmarks().into_iter().map(|p| (p.url, p.title)).collect() } else { vec![] } } else { store::suggest(&s, &a.past) }; a.pick = None; let mut new: Vec<String> = a.hints.iter().map(|x| panel::host(&x.0)).filter(|x| !a.sites.contains_key(x)).collect(); new.dedup(); (a.hints.len(), new) });
     if n == 0 { return hide_list(); }
     if !new.is_empty() { let db = import::Icons::open(); let got: Vec<_> = new.into_iter().map(|x| { let i = db.of(&x).and_then(|i| import::picture(&i)); (x, i) }).collect(); app(|a| a.sites.extend(got)); }
     unsafe { let mut r = RECT::default(); let _ = GetClientRect(h, &mut r); let b = app(|a| field(a, r.right)); let mut p = POINT { x: b.left, y: b.bottom + px(6) }; let _ = ClientToScreen(h, &mut p); panel::show_list(p, b.right - b.left); }
@@ -387,7 +392,7 @@ fn wipe(h: HWND) { unsafe { if GetWindowTextLengthW(h) < 2 { let _ = InvalidateR
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
     let _w = enter(h);
     match m {
-        WM_SETFOCUS => { app(|a| { a.typing = true; a.past = store::history(); }); let r = DefSubclassProc(h, m, w, l); wipe(h); redraw(); return r; }
+        WM_SETFOCUS => { app(|a| { a.typing = true; a.past = if a.prefs.hint_past { store::history() } else { vec![] }; if a.prefs.hint_marks { let had: std::collections::HashSet<String> = a.past.iter().map(|p| p.0.url.clone()).collect(); a.past.extend(store::bookmarks().into_iter().filter(|b| !had.contains(&b.url)).map(|b| (b, 3))); } }); let r = DefSubclassProc(h, m, w, l); wipe(h); redraw(); return r; }
         WM_KILLFOCUS => { app(|a| { a.typing = false; a.past = vec![]; }); find_stop(); hide_list(); let r = DefSubclassProc(h, m, w, l); address(); wipe(h); redraw(); return r; }
         WM_LBUTTONDOWN if GetFocus() != h => { focus_address(); marks(); return LRESULT(0); } // the first click selects everything
         WM_PAINT if GetWindowTextLengthW(h) == 0 => { // the hint; Windows' own is too faint on dark colours
@@ -420,17 +425,18 @@ fn find_stop() { if app(|a| std::mem::take(&mut a.finding)) { let id = app(|a| a
 
 // ---- logins ----
 /// What login.js reports: a field was clicked, a name was typed, a login was sent.
-pub fn login_said(id: u64, site: String, w: &[String]) {
+pub fn login_said(id: u64, site: String, frame: Option<ICoreWebView2Frame2>, w: &[String]) {
     let at = |i: usize| w.get(i).map_or("", |s| &**s);
     match at(0) {
         "ask" if app(|a| a.current().id == id && !a.typing && a.menu.is_none()) => {
             let Some(all) = vault::load() else { return }; let kind = at(1); let mut rows: Vec<(char, String, u64)> = if kind == "n" { vec![] } else { vault::of(&all, &site).into_iter().map(|l| ('l', l.user.clone(), l.id)).collect() }; rows.truncate(8);
-            if kind == "n" { rows.push(('n', String::new(), 0)); } else if rows.is_empty() && kind == "u" { for l in all.iter().rev().filter(|l| l.user.contains('@') && l.user.contains('.')) { if rows.len() < 4 && !rows.iter().any(|r| r.1 == l.user) { rows.push(('e', l.user.clone(), 0)); } } }
-            if rows.is_empty() { return hide_offer(id); } rows.push(('m', String::new(), 0)); let n = |i: usize| at(i).parse::<i32>().unwrap_or(0).clamp(-20_000, 20_000); let p = in_page(POINT { x: n(2), y: n(3) + px(5) });
-            app(|a| { a.hints.clear(); a.pick = None; a.offer = Some(panel::Offer { tab: id, site, rows }); }); panel::show_list(p, n(4).clamp(px(260), px(420)));
+            if kind == "n" { rows.push(('n', String::new(), 0)); } else if rows.is_empty() && kind == "u" && frame.is_none() { for l in all.iter().rev().filter(|l| l.user.contains('@') && l.user.contains('.')) { if rows.len() < 4 && !rows.iter().any(|r| r.1 == l.user) { rows.push(('e', l.user.clone(), 0)); } } }
+            if rows.is_empty() { return hide_offer(id); } rows.push(('m', String::new(), 0)); let n = |i: usize| at(i).parse::<i32>().unwrap_or(0).clamp(-20_000, 20_000); // A frame does not know where it is, so it tells the way from the mouse to its field.
+            let p = if frame.is_some() { let mut c = POINT::default(); unsafe { let _ = GetCursorPos(&mut c); } POINT { x: c.x + n(2), y: c.y + n(3) + px(5) } } else { in_page(POINT { x: n(2), y: n(3) + px(5) }) };
+            app(|a| { a.hints.clear(); a.pick = None; a.offer = Some(panel::Offer { tab: id, site, frame, rows }); }); panel::show_list(p, n(4).clamp(px(260), px(420)));
         }
         "hide" => hide_offer(id), "user" => { app(|a| if let Some(t) = a.tabs.iter_mut().find(|t| t.id == id) { t.who = Some((site, at(1).into())) }); }
-        "login" if !at(2).is_empty() => app(|a| if let Some(t) = a.tabs.iter_mut().find(|t| t.id == id) { let user = if at(1).is_empty() { t.who.as_ref().filter(|w| w.0 == site).map_or(String::new(), |w| w.1.clone()) } else { at(1).into() }; t.sent = Some((site, user, at(2).into(), Instant::now())); }), _ => {}
+        "login" if !at(2).is_empty() => app(|a| if let Some(t) = a.tabs.iter_mut().find(|t| t.id == id) { let user = if at(1).is_empty() { t.who.as_ref().filter(|w| w.0 == site).map_or(String::new(), |w| w.1.clone()) } else { at(1).into() }; t.sent = Some((site, user, at(2).into(), Instant::now())); t.within = frame; }), _ => {}
     }
 }
 pub fn hide_offer(id: u64) { if app(|a| a.offer.as_ref().is_some_and(|o| o.tab == id)) { hide_list(); } }
@@ -439,13 +445,14 @@ pub fn in_page(p: POINT) -> POINT { let mut p = POINT { x: p.x, y: p.y + app(|a|
 fn take_offer(i: usize) {
     let Some(o) = app(|a| a.offer.take()) else { return }; hide_list(); let Some((kind, name, which)) = o.rows.get(i).cloned() else { return }; if kind == 'm' { return own("web:passwords"); }
     let (user, pass) = match kind { 'l' => match vault::load().and_then(|all| all.into_iter().find(|l| l.id == which)) { Some(l) => (l.user, l.pass), None => return }, 'n' => (String::new(), vault::invent()), _ => (name, String::new()) };
-    engine::run_on(o.tab, &o.site, &format!("window[Symbol.for('wl')]?.fill('{kind}',{},{})", engine::quote(&user), engine::quote(&pass)), |_| {});
+    engine::run_on(o.tab, &o.site, o.frame.as_ref(), &format!("window[Symbol.for('wl')]?.fill('{kind}',{},{})", engine::quote(&user), engine::quote(&pass)), |_| {});
 }
+fn tab_within(id: u64) -> Option<ICoreWebView2Frame2> { app(|a| a.tabs.iter().find(|t| t.id == id).and_then(|t| t.within.clone())) }
 /// Offers to keep a login once its form is gone, which is the sign that it worked.
 fn check_logins() {
     let all: Vec<_> = app(|a| { let off = a.private || !a.prefs.offer; a.tabs.iter_mut().filter_map(|t| { if off || t.sent.as_ref().is_some_and(|s| s.3.elapsed().as_secs() > 60) { t.sent = None; } t.sent.as_ref().filter(|s| s.3.elapsed().as_millis() > 1200).map(|s| (t.id, s.3)) }).collect() });
     for (id, when) in all { let Some(v) = engine::view(id) else { continue }; let done = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |_, s| { let _w = of_tab(id); if s != "true" { if let Some(x) = app(|a| a.tabs.iter_mut().find(|t| t.id == id).and_then(|t| if t.sent.as_ref().is_some_and(|x| x.3 == when) { t.sent.take() } else { None })) { later(Later::Do(Box::new(move || offer_save(x.0, x.1, x.2)))); } } Ok(()) }));
-        unsafe { let _ = v.web.ExecuteScript(w!("!!window[Symbol.for('wl')]?.waiting()"), &done); } }
+        let ask = w!("!!window[Symbol.for('wl')]?.waiting()"); unsafe { let _ = match tab_within(id) { Some(f) => f.ExecuteScript(ask, &done), None => v.web.ExecuteScript(ask, &done) }; } }
 }
 fn offer_save(site: String, user: String, pass: String) {
     if store::read("never.txt").lines().any(|l| l == site) { return; } let Some(all) = vault::load() else { return }; let here = vault::of(&all, &site); if here.iter().any(|l| l.pass == pass && (l.user == user || user.is_empty())) { return; }
@@ -637,7 +644,7 @@ fn set(id: u64, what: &str) {
     let (k, v) = what.split_once('=').unwrap_or((what, ""));
     match k {
         "google" => { new_tab("https://passwords.google.com/options", None, true, None); } "passwords" => import_passwords(), "passwords-out" => guarded(Box::new(export_passwords)), "go" if v.starts_with("web:") => engine::go(id, v), "clear" => clear_data(), "default" => default_browser(), "folder" => unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(store::home().as_path()), None, None, SW_SHOW); },
-        "b-save" => { let p: Vec<&str> = v.split('\x1f').collect(); if p.len() != 4 { return; } match store::change_bookmark(p[0], p[1], p[2], p[3]) { Err(e) => tell(e), Ok(u) => { app(|a| a.amend = (u, false)); shelved(); address(); engine::go(id, "web:bookmarks"); } } }
+        "b-save" => { let p: Vec<&str> = v.split('\x1f').collect(); if p.len() != 5 { return; } match store::change_bookmark(p[0], p[1], p[2], p[3], p[4]) { Err(e) => tell(e), Ok(u) => { app(|a| a.amend = (u, false)); shelved(); address(); engine::go(id, "web:bookmarks"); } } }
         "h-del" => store::forget(v), "h-clear" => if ask("Clear history?", "Forgets every page you visited. Logins, bookmarks and passwords stay.", "Clear", "Cancel") { store::clear_history(); engine::go(id, "web:history"); }, "b-del" => { if store::bookmarks().iter().any(|b| b.url == v) { store::toggle_bookmark(v, ""); shelved(); } }
         "never-del" => store::replace("never.txt", &store::read("never.txt").lines().filter(|l| *l != v).map(|l| format!("{l}\n")).collect::<String>()), "pic" => new_picture(id), "pic-off" => { each(|| app(|a| a.paper = None)); let p = app(|a| { let old = std::mem::take(&mut a.prefs.picture); a.prefs.set("picture", ""); let _ = std::fs::remove_file(store::home().join(old)); a.prefs.clone() }); p.save(); apply(); again_here(id); }
         "dl-ask" => { bubble::measure(); let s: String = app(|a| a.downs.iter().map(|d| format!("{}\t{}\t{}\t{}\t{}\n", d.id, d.size, d.all, d.look(), d.speed as i64)).collect()); hand(id, "web:downloads", &format!("dl\x1f{s}")); }
@@ -672,9 +679,25 @@ fn apply() {
     store::ENGINE.store(app(|a| a.prefs.search), Ordering::Relaxed); store::PLAIN.store(app(|a| a.prefs.plain), Ordering::Relaxed); each(|| { look(); fonts(); shelve(); layout();
     for v in app(|a| a.tabs.iter().filter_map(|t| t.view.clone().map(|v| (t.id, v))).collect::<Vec<_>>()) { engine::dress(v.0, &v.1.web); } film::dress(); redraw(); });
 }
+/// The bookmarks of a folder, under its name in the row.
+fn open_folder(i: usize) {
+    let Some((h, name)) = app(|a| a.shelf.get(i).map(|s| (a.hwnd, s.0.title.clone()))) else { return }; let mut r = RECT::default(); unsafe { let _ = GetClientRect(h, &mut r); } let Some(q) = app(|a| shelf(a, r.right).get(i).copied()) else { return }; let mut p = POINT { x: q.left, y: q.bottom + px(4) }; unsafe { let _ = ClientToScreen(h, &mut p); }
+    let kept = store::folders(); let all: Vec<store::Page> = store::bookmarks().into_iter().filter(|b| kept.get(&b.url) == Some(&name)).collect(); let mut rows: Vec<(usize, String)> = all.iter().take(20).enumerate().map(|(n, b)| (n + 1, format!("\u{E774}{}", mark_name(b).chars().take(48).collect::<String>().replace('\t', " ")))).collect(); if all.len() > 20 { rows.push((99, "\u{E712}All bookmarks".into())); }
+    match popup(&rows, p) { 0 => {} 99 => own("web:bookmarks"), n => if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 { new_tab(&all[n - 1].url, None, false, None); } else { go(&all[n - 1].url); } }
+}
+/// Asks for the name of a folder.
+fn folder_name(title: &str, old: &str, yes: &str) -> Option<String> { card(title, "", &[("Name", old, false)], &[yes, "Cancel"], false).filter(|c| c.0 == 0).map(|c| c.1[0].trim().to_string()).filter(|n| !n.is_empty()) }
+fn folder_menu(name: &str, p: POINT) {
+    match popup(&[(1, "\u{E8AC}Rename".into()), (2, "\u{E711}Take the folder apart".into())], p) { 1 => if let Some(n) = folder_name("Rename the folder", name, "Rename") { store::name_folder(name, &n); shelved(); }, 2 => { store::name_folder(name, ""); shelved(); } _ => {} }
+}
+/// Puts a bookmark into a folder that is there or a new one.
+fn file_mark(u: &str, p: POINT) {
+    let kept = store::folders(); let mut names: Vec<String> = kept.values().cloned().collect(); names.sort(); names.dedup(); names.truncate(20); let now = kept.get(u); let mut rows: Vec<(usize, String)> = names.iter().enumerate().filter(|n| Some(n.1) != now).map(|(i, n)| (i + 10, format!("\u{E8B7}{n}"))).collect(); rows.push((1, "\u{E8F4}New folder".into())); if now.is_some() { rows.push((2, "\u{E711}Out of its folder".into())); }
+    match popup(&rows, p) { 1 => if let Some(n) = folder_name("New folder", "", "Create") { store::put_in(u, &n); }, 2 => store::put_in(u, ""), i if i >= 10 => store::put_in(u, &names[i - 10]), _ => return } shelved();
+}
 fn mark_menu(i: usize) {
-    let Some((u, t)) = app(|a| a.shelf.get(i).map(|s| (s.0.url.clone(), s.0.title.clone()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
-    match popup(&[(1, "\u{E8A7}Open in a new tab".into()), (3, "\u{E70F}Edit".into()), (2, "\u{E711}Remove bookmark".into())], p) { 3 => { app(|a| a.amend = (u, true)); own("web:bookmarks"); } 1 => { new_tab(&u, None, false, None); } 2 => { store::toggle_bookmark(&u, &t); app(|a| if a.current().url == u { a.starred = false; }); shelved(); } _ => {} }
+    let Some((u, t)) = app(|a| a.shelf.get(i).map(|s| (s.0.url.clone(), s.0.title.clone()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } if u.is_empty() { return folder_menu(&t, p); }
+    match popup(&[(1, "\u{E8A7}Open in a new tab".into()), (3, "\u{E70F}Edit".into()), (4, "\u{E8B7}Put in a folder".into()), (2, "\u{E711}Remove bookmark".into())], p) { 3 => { app(|a| a.amend = (u, true)); own("web:bookmarks"); } 1 => { new_tab(&u, None, false, None); } 4 => file_mark(&u, p), 2 => { store::toggle_bookmark(&u, &t); app(|a| if a.current().url == u { a.starred = false; }); shelved(); } _ => {} }
 }
 fn tab_menu(i: usize) {
     let Some((id, url, muted, stay, pin, n)) = app(|a| a.tabs.get(i).map(|t| (t.id, t.url.clone(), t.muted, t.stay, t.pin, a.tabs.len()))) else { return }; let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); }
@@ -774,13 +797,13 @@ unsafe extern "system" fn window_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             if app(|a| a.drag.take()).is_some() { let _ = ReleaseCapture(); return LRESULT(0); }
             let id = app(|a| a.current().id);
             match app(|a| hit(a, x, y, c.right)) {
-                Hit::Shut(i) => close(i), Hit::Sound(i) => mute(i), Hit::New => { new_tab(HOME, None, true, None); } Hit::Back => engine::travel(id, -1), Hit::Forward => engine::travel(id, 1), Hit::Reload => reload(false), Hit::Star => star(), Hit::Mark(i) => { let u = app(|a| a.shelf[i].0.url.clone()); if w.0 & 8 != 0 { new_tab(&u, None, false, None); } else { go(&u); } } Hit::More => own("web:bookmarks"), Hit::Down => bubble::toggle(), Hit::Retry => if let Some(u) = app(|a| { let at = a.at; let u = a.tabs[at].up.take()?; a.tabs[at].broken = None; a.loose.insert(panel::host(&u)); Some(u) }) { go(&u); } else { reload(true) }, Hit::Fresh => again(Again::Update), Hit::Menu => if !app(|a| std::mem::take(&mut a.skip)) { menu() },
+                Hit::Shut(i) => close(i), Hit::Sound(i) => mute(i), Hit::New => { new_tab(HOME, None, true, None); } Hit::Back => engine::travel(id, -1), Hit::Forward => engine::travel(id, 1), Hit::Reload => reload(false), Hit::Star => star(), Hit::Mark(i) => { let u = app(|a| a.shelf[i].0.url.clone()); if u.is_empty() { open_folder(i); } else if w.0 & 8 != 0 { new_tab(&u, None, false, None); } else { go(&u); } } Hit::More => own("web:bookmarks"), Hit::Down => bubble::toggle(), Hit::Retry => if let Some(u) = app(|a| { let at = a.at; let u = a.tabs[at].up.take()?; a.tabs[at].broken = None; a.loose.insert(panel::host(&u)); Some(u) }) { go(&u); } else { reload(true) }, Hit::Fresh => again(Again::Update), Hit::Menu => if !app(|a| std::mem::take(&mut a.skip)) { menu() },
                 Hit::Min => pictured(move || { let _ = ShowWindow(h, SW_MINIMIZE); }), Hit::Max => { let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); } Hit::Exit => { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); } _ => {}
             }
             return LRESULT(0);
         }
         WM_CAPTURECHANGED => { app(|a| a.drag = None); }
-        WM_MBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { if !app(|a| a.tabs[i].pin) { close(i); } } else if let Hit::Mark(i) = app(|a| hit(a, x, y, c.right)) { let u = app(|a| a.shelf[i].0.url.clone()); new_tab(&u, None, false, None); } return LRESULT(0); }
+        WM_MBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { if !app(|a| a.tabs[i].pin) { close(i); } } else if let Hit::Mark(i) = app(|a| hit(a, x, y, c.right)) { let u = app(|a| a.shelf[i].0.url.clone()); if !u.is_empty() { new_tab(&u, None, false, None); } } return LRESULT(0); }
         WM_RBUTTONUP => { if let Hit::Tab(i) | Hit::Shut(i) | Hit::Sound(i) = app(|a| hit(a, x, y, c.right)) { tab_menu(i); } else if let Hit::Mark(i) = app(|a| hit(a, x, y, c.right)) { mark_menu(i); } return LRESULT(0); }
         WM_MOUSEWHEEL => { let (n, at) = app(|a| (a.tabs.len(), a.at)); let up = (w.0 >> 16) as i16 > 0; if up && at > 0 { select(at - 1) } else if !up && at + 1 < n { select(at + 1) } return LRESULT(0); }
         WM_COMMAND if (w.0 >> 16) as u32 == EN_CHANGE => { let e = app(|a| a.edit); if GetWindowTextLengthW(e) < 2 { let _ = InvalidateRect(Some(e), None, true); } if app(|a| a.finding) { let s = typed(e); let id = app(|a| { a.term = s.clone(); a.current().id }); engine::find(id, &s); return LRESULT(0); } let now = typed(e); if app(|a| a.typing && !a.pick.and_then(|i| a.hints.get(i)).is_some_and(|h| h.0 == now)) { if GetWindowTextLengthW(app(|a| a.edit)) == 0 { hide_list(); } else { suggest(); } let id = app(|a| a.current().id); engine::wake(id); } // the engine is up by the time the address is typed

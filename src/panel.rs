@@ -169,7 +169,7 @@ unsafe extern "system" fn tip_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
 pub enum Pic { Site(String), Glyph(&'static str) }
 pub struct Row { pub pic: Pic, pub left: String, pub right: String }
 /// Logins offered for the page's field: kind, name, and which one it is.
-pub struct Offer { pub tab: u64, pub site: String, pub rows: Vec<(char, String, u64)> }
+pub struct Offer { pub tab: u64, pub site: String, /** The frame the field is in, if not the page itself. */ pub frame: Option<ICoreWebView2Frame2>, pub rows: Vec<(char, String, u64)> }
 fn rows(a: &App) -> Vec<Row> {
     if let Some(o) = &a.offer { return o.rows.iter().map(|(k, s, _)| match k { 'l' => Row { pic: Pic::Glyph("\u{E8D7}"), left: if s.is_empty() { "No name".into() } else { s.clone() }, right: "••••••••".into() }, 'e' => Row { pic: Pic::Glyph("\u{E715}"), left: s.clone(), right: String::new() }, 'n' => Row { pic: Pic::Glyph("\u{E72E}"), left: "Use a strong password".into(), right: String::new() }, _ => Row { pic: Pic::Glyph("\u{E713}"), left: "Manage passwords".into(), right: String::new() } }).collect(); }
     a.hints.iter().map(|(u, t)| Row { pic: Pic::Site(host(u)), left: if t.is_empty() { u.clone() } else { t.clone() }, right: u.split("://").last().unwrap_or(u).into() }).collect()

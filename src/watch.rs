@@ -52,8 +52,11 @@ pub enum Who { #[default] Unknown, Asked, Out, In(Arc<Login>) }
 /// Which of the accounts YouTube's own page would use: a wrong guess could write in the name of another channel.
 pub fn account(cookie: String, page: &str) -> Option<Login> {
     let value = |k: &str| { let i = page.find(&format!("\"{k}\":"))? + k.len() + 3; let v = page[i..].split([',', '}']).next()?; Some(v.trim_matches('"').to_string()) }; if value("LOGGED_IN")? != "true" { return None; }
-    let key = ["SAPISID", "__Secure-3PAPISID"].iter().find_map(|n| cookie.split("; ").find_map(|c| c.split_once('=').filter(|c| c.0 == *n)))?.1.to_string(); let plain = |s: &String| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()); let page = match value("DELEGATED_SESSION_ID") { Some(p) if plain(&p) => p, Some(p) if !p.is_empty() && p != "null" => return None, _ => String::new() };
-    Some(Login { user: value("SESSION_INDEX").filter(plain)?, page, key, cookie })
+    // A channel of its own under the account: "channel||account".
+    let own = value("DATASYNC_ID").and_then(|v| v.split_once("||").filter(|v| !v.1.is_empty()).map(|v| v.0.to_string()));
+    let key = ["SAPISID", "__Secure-3PAPISID"].iter().find_map(|n| cookie.split("; ").find_map(|c| c.split_once('=').filter(|c| c.0 == *n)))?.1.to_string(); let plain = |s: &String| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()); let page = match value("DELEGATED_SESSION_ID") { Some(p) if plain(&p) => p, Some(p) if !p.is_empty() && p != "null" => return None, _ => own.filter(plain).unwrap_or_default() };
+    // Some accounts come without a number; they are the first one then.
+    let user = match value("SESSION_INDEX") { Some(u) if plain(&u) => u, None => "0".into(), _ => return None }; Some(Login { user, page, key, cookie })
 }
 fn who(cookie: String) -> Option<Login> {
     if cookie.is_empty() || cookie.contains(['\r', '\n']) { return None; } let mut n = Net::new("https://www.youtube.com/")?; n.extra = format!("Cookie: {cookie}"); let (mut b, mut fine) = (vec![], false); // its settings are near the top; the rest is not waited for
@@ -69,9 +72,9 @@ pub fn ask(what: &str, fields: &str, l: &Option<Arc<Login>>, once: bool) -> Opti
 }
 fn me() -> Option<Arc<Login>> { f(|p| if let Who::In(l) = &p.page.who { Some(l.clone()) } else { None }).flatten() }
 /// The browser's answer: a login, or nothing.
-pub fn lent(cookie: String) { away(move || who(cookie), |l| { let then = f(|p| { p.page.who = l.map_or(Who::Out, |l| Who::In(Arc::new(l))); p.page.then.take() }).flatten(); load(); if let Some(a) = then { if me().is_some() { act(a); } else { super::show(Some(Side::Ask)); } } }); }
+pub fn lent(cookie: String) { let had = !cookie.is_empty(); away(move || who(cookie), move |l| { let refused = had && l.is_none(); let then = f(|p| { p.page.who = l.map_or(Who::Out, |l| Who::In(Arc::new(l))); p.page.then.take() }).flatten(); load(); if let Some(a) = then { f(|p| p.page.toast = None); if me().is_some() || a == Act::SignIn && !refused { act(a); } else { f(|p| p.open = None); super::show(Some(Side::Ask)); if refused { toast("YouTube did not accept the login Feather has. Please sign in again."); } } } }); }
 /// Does `a` now if someone is logged in, else when that is known.
-fn signed(a: &Act) -> bool { match f(|p| p.page.who.clone()) { Some(Who::In(_)) => true, Some(Who::Out) => { super::show(Some(Side::Ask)); false } Some(w) => { f(|p| { p.page.then = Some(a.clone()); p.page.who = Who::Asked; }); if w == Who::Unknown { tell(LOGIN, 0); } false } None => false } }
+fn signed(a: &Act) -> bool { match f(|p| p.page.who.clone()) { Some(Who::In(_)) => true, Some(Who::Out) => { super::show(Some(Side::Ask)); false } Some(w) => { f(|p| { p.page.then = Some(a.clone()); p.page.who = Who::Asked; }); if w == Who::Unknown { f(|p| p.page.since = Some(Instant::now())); tell(LOGIN, 0); toast("Checking your YouTube login\u{2026}"); } false } None => false } }
 /// YouTube says "fine" to some changes of somebody who is not logged in, and does nothing.
 fn taken(d: &J) -> bool { d.first("loggedOut").num() == 0.0 && d.first("status").str() != "STATUS_FAILED" }
 /// Sends a change. `back` undoes what was already shown if YouTube did not take it.
@@ -85,7 +88,7 @@ pub fn seen_it() { let (Some(l), Some(id)) = (me(), f(|p| (p.played && !std::mem
 #[derive(Clone, PartialEq, Debug)]
 pub enum Pen { Search, Comment, Reply(String) }
 #[derive(Default)]
-pub struct Page { pub who: Who, then: Option<Act>, pub info: Option<Info>, talk: Vec<Talk>, count: String, sorts: Vec<(String, String, bool)>, write: String, pub cards: Vec<Card>, more: String, asked: Vec<String>, bits: Vec<Bit>, high: i32, pub scroll: i32, aim: i32, hot: Act, whole: bool, pub wide: bool, pub auto: bool, pub video: RECT, talk_at: i32, pics: Vec<Pic>, load: Option<Sender<(String, i32, i32)>>, pub edit: Option<(isize, Pen)>, edit_at: RECT, busy: bool, toast: Option<(String, Instant)>, grab: Option<i32>, noted: bool, pub end: Option<Instant>, pub saves: Vec<(String, String, bool)> }
+pub struct Page { /** What is being looked for on the page, in small letters, and which of the places is shown. */ look: (String, usize), pub who: Who, /** Since when the login is being looked for. */ since: Option<Instant>, then: Option<Act>, pub info: Option<Info>, talk: Vec<Talk>, count: String, sorts: Vec<(String, String, bool)>, write: String, pub cards: Vec<Card>, more: String, asked: Vec<String>, bits: Vec<Bit>, high: i32, pub scroll: i32, aim: i32, hot: Act, whole: bool, pub wide: bool, pub auto: bool, pub video: RECT, talk_at: i32, pics: Vec<Pic>, load: Option<Sender<(String, i32, i32)>>, pub edit: Option<(isize, Pen)>, edit_at: RECT, busy: bool, toast: Option<(String, Instant)>, grab: Option<i32>, noted: bool, pub end: Option<Instant>, pub saves: Vec<(String, String, bool)> }
 impl Page {
     pub fn new(auto: bool, wide: bool) -> Page { Page { auto, wide, ..Default::default() } }
     pub fn shown(&self) -> RECT { RECT { top: self.video.top - self.scroll, bottom: self.video.bottom - self.scroll, ..self.video } }
@@ -206,9 +209,9 @@ fn decode(b: &[u8], w: i32, h: i32) -> Option<Vec<u32>> { if b.is_empty() { retu
 pub fn paint(d: HDC, area: &RECT, w: i32, high: i32) {
     const STRIP: i32 = 96; let mut y = area.top; while y < area.bottom { let n = STRIP.min(area.bottom - y); let Some(c) = crate::Canvas::new(d, w, n) else { return }; let old = unsafe { SelectObject(c.dc, GetStockObject(DEFAULT_GUI_FONT)) };
         f(|p| { let k = p.look; let full = p.full; block(c.dc, if full { COLORREF(0) } else { k.back }, 0, 0, w, n); let g = &p.page; let up = g.scroll + y;
-            if !full { let v = RECT { top: g.video.top - up, bottom: g.video.bottom - up, ..g.video }; block(c.dc, COLORREF(0), v.left, v.top, v.right, v.bottom); if !p.said.is_empty() { super::text(c.dc, p.fonts[0], COLORREF(0x9a9a9a), &p.said, &mut v.clone(), DT_SINGLELINE | DT_CENTER | DT_VCENTER); }
+            if !full { let v = RECT { top: g.video.top - up, bottom: g.video.bottom - up, ..g.video }; block(c.dc, COLORREF(0), v.left, v.top, v.right, v.bottom); let said = if p.mini.is_some() { "Playing in the miniplayer. Click here to bring it back." } else { p.said.as_str() }; if !said.is_empty() { super::text(c.dc, p.fonts[0], COLORREF(0x9a9a9a), said, &mut v.clone(), DT_SINGLELINE | DT_CENTER | DT_VCENTER); }
                 for b in &g.bits { if b.r.bottom <= up || b.r.top >= up + n { continue; } let r = RECT { top: b.r.top - up, bottom: b.r.bottom - up, ..b.r }; let hot = b.act != Act::None && b.act == g.hot; match &b.what {
-                    What::Text(s, how) => { super::text(c.dc, p.fonts[b.font as usize], colour(&k, b.ink), s, &mut r.clone(), *how); }
+                    What::Text(s, how) => { super::text(c.dc, p.fonts[b.font as usize], colour(&k, b.ink), s, &mut r.clone(), *how); if !g.look.0.is_empty() { found(&c, p, b, s, &r, *how); } }
                     What::Box(radius) => { let ink = if hot && (b.ink == BACK && b.r.right - b.r.left > 20 || b.ink == FIELD && *radius > 12 * p.dpi / 96) { HOT } else { b.ink }; c.round(&r, *radius, colour(&k, ink)); }
                     What::Pic(u, radius) => if let Some(q) = g.pics.iter().find(|q| q.url == *u && q.w == r.right - r.left && !q.bits.is_empty()) { c.picture(&r, *radius, &q.bits); } } }
                 let all = g.high - high; if all > 0 { let (t, n) = thumb_at(g, high); c.round(&rect(w - 9 * p.dpi / 96, t - y, 6 * p.dpi / 96, n), 3 * p.dpi / 96, if g.grab.is_some() { k.soft } else { k.hot }); }
@@ -217,6 +220,23 @@ pub fn paint(d: HDC, area: &RECT, w: i32, high: i32) {
         unsafe { let _ = BitBlt(d, 0, y, w, n, Some(c.dc), 0, 0, SRCCOPY); SelectObject(c.dc, old); } y += n; }
 }
 fn thumb_at(g: &Page, high: i32) -> (i32, i32) { let n = (high as i64 * high as i64 / g.high.max(1) as i64).max(40) as i32; ((g.scroll as i64 * (high - n) as i64 / (g.high - high).max(1) as i64) as i32, n) }
+
+// ---- finding ----
+/// Marks the word in a line of the page; in longer text an edge shows where it is.
+fn found(c: &crate::Canvas, p: &Film, b: &Bit, s: &str, r: &RECT, how: DRAW_TEXT_FORMAT) {
+    let (g, k, z) = (&p.page, p.look, |n: i32| n * p.dpi / 96); let low = s.to_lowercase(); let Some(at) = low.find(&g.look.0) else { return }; let here = places(g).get(g.look.1) == Some(&b.r); let font = p.fonts[b.font as usize];
+    if how.0 & DT_SINGLELINE.0 == 0 || how.0 & (DT_CENTER | DT_RIGHT).0 != 0 { c.round(&RECT { left: r.left - z(7), right: r.left - z(4), ..*r }, z(1), if here { k.mark } else { k.hot }); return; }
+    let (skip, len) = (low[..at].chars().count(), g.look.0.chars().count()); let before: String = s.chars().take(skip).collect(); let word: String = s.chars().skip(skip).take(len).collect(); let wide = |t: &str| { let mut q = RECT::default(); super::text(c.dc, font, k.ink, t, &mut q, DT_SINGLELINE | DT_CALCRECT); q.right };
+    let l = r.left + if before.is_empty() { 0 } else { wide(&before) }; let q = RECT { left: l, right: (l + wide(&word)).min(r.right), ..*r }; if q.right <= q.left { return; } c.round(&q, z(3), if here { k.soft } else { k.hot }); super::text(c.dc, font, if here { k.back } else { k.ink }, &word, &mut q.clone(), how);
+}
+/// Where the word is, from the top of the page.
+fn places(g: &Page) -> Vec<RECT> { if g.look.0.is_empty() { return vec![]; } let mut v: Vec<RECT> = g.bits.iter().filter(|b| matches!(&b.what, What::Text(s, _) if s.to_lowercase().contains(&g.look.0))).map(|b| b.r).collect(); v.sort_by_key(|r| (r.top, r.left)); v }
+/// "step, tab, word": a new word with step 0, else on to the next place or back.
+pub fn find(s: &str) {
+    let Some((step, word)) = s.split_once('\t') else { return }; let Some(h) = f(|p| p.h) else { return }; let (_, high) = super::size(h);
+    let Some((i, n, by)) = f(|p| { let g = &mut p.page; if step == "0" { g.look = (word.trim().to_lowercase(), 0); } let v = places(g); let n = v.len(); if n == 0 { return (0, 0, 0); } g.look.1 = match step { "0" => v.iter().position(|r| r.top >= g.scroll).unwrap_or(0), "1" => (g.look.1 + 1) % n, _ => (g.look.1.min(n) + n - 1) % n }; let r = v[g.look.1]; (g.look.1 + 1, n, if r.top < g.aim || r.bottom > g.aim + high { r.top - high / 2 - g.aim } else { 0 }) }) else { return };
+    tell(FOUND, (i.min(0x7fff) << 16 | n.min(0xffff)) as isize); root(); if by != 0 { roll(by); }
+}
 
 // ---- moving ----
 pub fn roll(by: i32) { let Some(h) = f(|p| p.h) else { return }; let (_, high) = super::size(h); f(|p| { let g = &mut p.page; g.aim = (g.aim + by).clamp(0, (g.high - high).max(0)); }); unsafe { SetTimer(Some(h), 2, 10, None); } step(); }
@@ -228,6 +248,7 @@ pub fn step() {
 fn near_pics() { static N: AtomicU32 = AtomicU32::new(0); if N.fetch_add(1, Ordering::Relaxed) % 6 == 0 { near(); } }
 /// Several times a second: messages go, the next video comes.
 pub fn tick() {
+    if f(|p| p.page.who == Who::Asked && p.page.since.is_some_and(|s| s.elapsed().as_secs() >= 20)) == Some(true) { f(|p| p.page.since = None); lent(String::new()); } // no answer: then it is a matter for Google's page
     if f(|p| if p.page.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) { p.page.toast = None; true } else { false }) == Some(true) { root(); } if now() > 3.0 { seen_it(); }
     if f(|p| p.page.who == Who::Unknown && !p.page.asked.iter().any(|a| a == "first") && p.born.elapsed().as_millis() > if p.lends { 2500 } else { 0 }) == Some(true) { f(|p| p.page.asked.push("first".into())); if f(|p| p.page.info.is_none()) == Some(true) { load(); f(|p| p.page.asked.push("first".into())); } }
     if let Some(Some((left, title))) = f(|p| { let e = p.page.end?; Some((6 - e.elapsed().as_secs() as i64, p.page.cards.first().map(|c| c.title.clone())?)) }) { if left <= 0 { f(|p| p.page.end = None); forward(); } else { super::note(&format!("Next in {left}: {title}")); } }
@@ -247,12 +268,12 @@ pub fn drag(y: i32) -> bool { let Some((h, Some(g))) = f(|p| (p.h, p.page.grab))
 pub fn drop_it() -> bool { let on = f(|p| p.page.grab.take().is_some()) == Some(true); if on { unsafe { let _ = ReleaseCapture(); } root(); } on }
 pub fn watch_url(id: &str, list: &str) -> String { format!("https://www.youtube.com/watch?v={id}{}", if list.is_empty() { String::new() } else { format!("&list={list}") }) }
 /// Something for the browser to do with the tab: go to an address, or copy it.
-fn browser(kind: usize, s: &str) { if let Some((h, t)) = f(|p| (p.h, p.tab)) { super::send(unsafe { GetAncestor(h, GA_ROOT) }, kind, &format!("{t}\t{s}")); } }
+pub fn browser(kind: usize, s: &str) { if let Some((h, t)) = f(|p| (p.h, p.tab)) { super::send(unsafe { GetAncestor(h, GA_ROOT) }, kind, &format!("{t}\t{s}")); } }
 pub fn go(u: &str) { browser(3, u); }
 fn video_id() -> String { f(|p| p.id.clone()).unwrap_or_default() }
 pub fn act(a: Act) { match a.clone() {
-    Act::Home => go("https://www.youtube.com/"), Act::Chan(c) => go(&format!("https://www.youtube.com{c}")), Act::SignIn => { if signed(&a) { load(); } } Act::Login => { let u = watch_url(&video_id(), ""); go(&format!("https://accounts.google.com/ServiceLogin?service=youtube&continue={}", u.replace(':', "%3A").replace('/', "%2F").replace('?', "%3F").replace('=', "%3D").replace('&', "%26"))); }
-    Act::Share => { browser(4, &format!("https://youtu.be/{}", video_id())); } Act::Auto => { f(|p| p.page.auto = !p.page.auto); super::keep(); lay(); } Act::All => { f(|p| p.page.asked.push("list".into())); lay(); }
+    Act::Home => go("https://www.youtube.com/"), Act::Chan(c) => go(&format!("https://www.youtube.com{c}")), Act::SignIn => { if f(|p| p.page.who == Who::Out) == Some(true) { act(Act::Login); } else if signed(&a) { load(); toast("You are signed in."); } } Act::Login => { let u = watch_url(&video_id(), ""); go(&format!("https://accounts.google.com/ServiceLogin?service=youtube&continue={}", u.replace(':', "%3A").replace('/', "%2F").replace('?', "%3F").replace('=', "%3D").replace('&', "%26"))); }
+    Act::Share => share::open(), Act::Auto => { f(|p| p.page.auto = !p.page.auto); super::keep(); lay(); } Act::All => { f(|p| p.page.asked.push("list".into())); lay(); }
     Act::Mix(v, l) => { f(|p| { p.list = l; p.items.clear(); }); super::play(&v); } Act::More(t) => more(t), Act::Search => pen(Some(Pen::Search)), Act::Cancel => pen(None), Act::Find | Act::Send => send_it(), Act::Seek(s) => { super::seek(s as f64); f(|p| p.page.aim = 0); roll(0); }
     Act::Whole(i) => { f(|p| if i.is_empty() { p.page.whole = !p.page.whole; } else if let Some(t) = p.page.talk.iter_mut().find(|t| t.id == i) { t.all = true; }); lay(); } Act::Sort(t) => { let Some((l, id)) = f(|p| { for s in &mut p.page.sorts { s.2 = s.1 == t; } (if let Who::In(l) = &p.page.who { Some(l.clone()) } else { None }, p.id.clone()) }) else { return }; lay(); sorted(t, l, id); }
     Act::Like(n) => if signed(&a) { let Some(old) = f(|p| p.page.info.as_mut().map(|i| std::mem::replace(&mut i.liked, n))).flatten() else { return }; lay(); change(["like/removelike", "like/like", "like/dislike"][n as usize], format!("\"target\":{{\"videoId\":{}}}", quoted(&video_id())), move |p| if let Some(i) = &mut p.page.info { i.liked = old; }); }
@@ -297,6 +318,6 @@ mod tests {
     #[test]
     fn accounts() {
         let c = || "A=1; SAPISID=key/1; B=2".to_string(); let l = account(c(), r#"{"LOGGED_IN":true,"SESSION_INDEX":"1","DELEGATED_SESSION_ID":"123"}"#).unwrap(); assert_eq!((l.key.as_str(), l.user.as_str(), l.page.as_str()), ("key/1", "1", "123")); assert!(sign(&l, 5).contains("SAPISIDHASH 5_") && sign(&l, 5).ends_with("PageId: 123"));
-        assert!(account(c(), r#"{"LOGGED_IN":false}"#).is_none()); assert!(account(c(), r#"{"LOGGED_IN":true}"#).is_none()); assert!(account("A=1".into(), r#"{"LOGGED_IN":true,"SESSION_INDEX":"0"}"#).is_none());
+        assert!(account(c(), r#"{"LOGGED_IN":false}"#).is_none()); assert_eq!(account(c(), r#"{"LOGGED_IN":true,"DATASYNC_ID":"77||"}"#).map(|l| (l.user, l.page)), Some(("0".into(), "".into()))); assert_eq!(account(c(), r#"{"LOGGED_IN":true,"SESSION_INDEX":2,"DATASYNC_ID":"77||88"}"#).map(|l| (l.user, l.page)), Some(("2".into(), "77".into()))); assert!(account(c(), r#"{"LOGGED_IN":true,"SESSION_INDEX":"x"}"#).is_none()); assert!(account("A=1".into(), r#"{"LOGGED_IN":true,"SESSION_INDEX":"0"}"#).is_none());
     }
 }

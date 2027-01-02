@@ -565,7 +565,7 @@ pub fn shortcut(key: u32, own: bool) -> bool {
     true
 }
 fn add_marks(b: Vec<store::Page>) -> usize { let n = store::add_bookmarks(b); shelved(); n }
-fn star() { let (u, t) = app(|a| (a.current().url.clone(), a.current().title.clone())); if u != HOME { let on = store::toggle_bookmark(&u, &t); app(|a| a.starred = on); shelved(); } }
+fn star() { let (u, t) = app(|a| (a.current().url.clone(), a.current().title.clone())); if u != HOME { let t = if t.trim().is_empty() { panel::host(&u) } else { t }; let on = store::toggle_bookmark(&u, &t); app(|a| a.starred = on); shelved(); } }
 fn mute(i: usize) { if let Some((id, on)) = app(|a| a.tabs.get(i).map(|t| (t.id, !t.muted))) { film::mute(id, on); } if let Some((v, on)) = app(|a| a.tabs.get_mut(i).map(|t| { t.muted = !t.muted; (t.view.clone(), t.muted) })) { if let Some(w) = v.and_then(|v| v.web.cast::<ICoreWebView2_8>().ok()) { unsafe { let _ = w.SetIsMuted(on); } } redraw(); } }
 pub fn fullscreen(on: bool) {
     let (h, was) = app(|a| (a.hwnd, a.full.is_some())); if on == was { return; }

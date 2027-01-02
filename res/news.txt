@@ -1,3 +1,5 @@
+1.2.1
+	Small fixes to the new things in 1.2.0: the mouse wheel works on the upright volume slider, the slider no longer pulls Feather to the front or stays open, and a page without a title gets a proper bookmark name.
 1.2.0
 	Right-click a video in the small player: Loop, or Miniplayer, a little window that stays on top of everything.
 	Share in the small player opens a box with the link, and Start at, for a link that begins at this moment.

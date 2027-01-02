@@ -23,7 +23,7 @@ pub fn shut() -> bool { let Some(Some(b)) = f(|p| p.share.take()) else { return 
 pub fn fit() {
     let Some(Some((h, shade, card, stale))) = f(|p| p.share.as_ref().map(|b| (p.h, b.shade, b.card, p.full || p.mini.is_some() || b.id != p.id))) else { return }; if stale { shut(); return; }
     let (w, high) = size(h); let (cw, ch) = (px(440).min(w - px(16)).max(px(200)), px(HIGH)); let new = size(card) != (cw, ch); let quiet = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-    unsafe { let _ = SetWindowPos(shade, Some(HWND_TOP), 0, 0, w, high, quiet); let _ = SetWindowPos(card, Some(HWND_TOP), (w - cw) / 2, ((high - ch) / 2).max(0), cw, ch, quiet); } if new { draw(); }
+    unsafe { let _ = SetWindowPos(card, Some(HWND_TOP), (w - cw) / 2, ((high - ch) / 2).max(0), cw, ch, quiet); let _ = SetWindowPos(shade, Some(card), 0, 0, w, high, quiet); } if new { draw(); }
 }
 /// The box with its round corners, which a plain child window cannot have.
 fn draw() {
@@ -42,7 +42,8 @@ pub fn proc(h: HWND, m: u32, l: LPARAM) -> Option<LRESULT> {
     let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32); let hit = || if h == card { parts(size(card).0).into_iter().find(|p| x >= p.1.left && x < p.1.right && y >= p.1.top && y < p.1.bottom).map(|p| p.0) } else { None };
     match m {
         WM_MOUSEMOVE | WM_MOUSELEAVE => { let new = if m == WM_MOUSEMOVE { hit() } else { None }; if f(|p| p.share.as_mut().map(|b| std::mem::replace(&mut b.hot, new) != new)) == Some(Some(true)) { draw(); } if m == WM_MOUSEMOVE { unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); } } }
-        WM_LBUTTONDOWN if h == shade => { shut(); }
+        WM_PAINT => unsafe { let mut p = PAINTSTRUCT::default(); let d = BeginPaint(h, &mut p); if h == shade { block(d, COLORREF(0), 0, 0, size(h).0, size(h).1); } let _ = EndPaint(h, &p); },
+        WM_LBUTTONDOWN => if h == shade { shut(); },
         WM_LBUTTONUP => match hit() { Some(Hit::Shut) => { shut(); } Some(Hit::From) => { f(|p| if let Some(b) = &mut p.share { b.from = !b.from; }); draw(); } Some(Hit::Copy) => if let Some(Some(s)) = f(|p| p.share.as_ref().map(|b| link(&b.id, b.at, b.from))) { watch::browser(4, &s); }, None => {} },
         WM_SETCURSOR if f(|p| p.share.as_ref().is_some_and(|b| b.hot.is_some())) == Some(true) => { unsafe { SetCursor(LoadCursorW(None, IDC_HAND).ok()); } return Some(LRESULT(1)); }
         WM_LBUTTONDBLCLK | WM_RBUTTONUP | WM_MOUSEWHEEL => {}

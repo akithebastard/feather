@@ -207,11 +207,12 @@ fn decode(b: &[u8], w: i32, h: i32) -> Option<Vec<u32>> { if b.is_empty() { retu
 // ---- drawing ----
 /// Draws what needs it, a strip at a time: one picture of the whole window would be the biggest thing in memory.
 pub fn paint(d: HDC, area: &RECT, w: i32, high: i32) {
+    let sought = f(|p| places(&p.page).get(p.page.look.1).copied()).flatten();
     const STRIP: i32 = 96; let mut y = area.top; while y < area.bottom { let n = STRIP.min(area.bottom - y); let Some(c) = crate::Canvas::new(d, w, n) else { return }; let old = unsafe { SelectObject(c.dc, GetStockObject(DEFAULT_GUI_FONT)) };
         f(|p| { let k = p.look; let full = p.full; block(c.dc, if full { COLORREF(0) } else { k.back }, 0, 0, w, n); let g = &p.page; let up = g.scroll + y;
             if !full { let v = RECT { top: g.video.top - up, bottom: g.video.bottom - up, ..g.video }; block(c.dc, COLORREF(0), v.left, v.top, v.right, v.bottom); let said = if p.mini.is_some() { "Playing in the miniplayer. Click here to bring it back." } else { p.said.as_str() }; if !said.is_empty() { super::text(c.dc, p.fonts[0], COLORREF(0x9a9a9a), said, &mut v.clone(), DT_SINGLELINE | DT_CENTER | DT_VCENTER); }
                 for b in &g.bits { if b.r.bottom <= up || b.r.top >= up + n { continue; } let r = RECT { top: b.r.top - up, bottom: b.r.bottom - up, ..b.r }; let hot = b.act != Act::None && b.act == g.hot; match &b.what {
-                    What::Text(s, how) => { super::text(c.dc, p.fonts[b.font as usize], colour(&k, b.ink), s, &mut r.clone(), *how); if !g.look.0.is_empty() { found(&c, p, b, s, &r, *how); } }
+                    What::Text(s, how) => { super::text(c.dc, p.fonts[b.font as usize], colour(&k, b.ink), s, &mut r.clone(), *how); if !g.look.0.is_empty() { found(&c, p, sought, b, s, &r, *how); } }
                     What::Box(radius) => { let ink = if hot && (b.ink == BACK && b.r.right - b.r.left > 20 || b.ink == FIELD && *radius > 12 * p.dpi / 96) { HOT } else { b.ink }; c.round(&r, *radius, colour(&k, ink)); }
                     What::Pic(u, radius) => if let Some(q) = g.pics.iter().find(|q| q.url == *u && q.w == r.right - r.left && !q.bits.is_empty()) { c.picture(&r, *radius, &q.bits); } } }
                 let all = g.high - high; if all > 0 { let (t, n) = thumb_at(g, high); c.round(&rect(w - 9 * p.dpi / 96, t - y, 6 * p.dpi / 96, n), 3 * p.dpi / 96, if g.grab.is_some() { k.soft } else { k.hot }); }
@@ -223,10 +224,10 @@ fn thumb_at(g: &Page, high: i32) -> (i32, i32) { let n = (high as i64 * high as 
 
 // ---- finding ----
 /// Marks the word in a line of the page; in longer text an edge shows where it is.
-fn found(c: &crate::Canvas, p: &Film, b: &Bit, s: &str, r: &RECT, how: DRAW_TEXT_FORMAT) {
-    let (g, k, z) = (&p.page, p.look, |n: i32| n * p.dpi / 96); let low = s.to_lowercase(); let Some(at) = low.find(&g.look.0) else { return }; let here = places(g).get(g.look.1) == Some(&b.r); let font = p.fonts[b.font as usize];
+fn found(c: &crate::Canvas, p: &Film, at: Option<RECT>, b: &Bit, s: &str, r: &RECT, how: DRAW_TEXT_FORMAT) {
+    let (g, k, z) = (&p.page, p.look, |n: i32| n * p.dpi / 96); let low = s.to_lowercase(); let Some(from) = low.find(&g.look.0) else { return }; let here = at == Some(b.r); let font = p.fonts[b.font as usize];
     if how.0 & DT_SINGLELINE.0 == 0 || how.0 & (DT_CENTER | DT_RIGHT).0 != 0 { c.round(&RECT { left: r.left - z(7), right: r.left - z(4), ..*r }, z(1), if here { k.mark } else { k.hot }); return; }
-    let (skip, len) = (low[..at].chars().count(), g.look.0.chars().count()); let before: String = s.chars().take(skip).collect(); let word: String = s.chars().skip(skip).take(len).collect(); let wide = |t: &str| { let mut q = RECT::default(); super::text(c.dc, font, k.ink, t, &mut q, DT_SINGLELINE | DT_CALCRECT); q.right };
+    let (skip, len) = (low[..from].chars().count(), g.look.0.chars().count()); let before: String = s.chars().take(skip).collect(); let word: String = s.chars().skip(skip).take(len).collect(); let wide = |t: &str| { let mut q = RECT::default(); super::text(c.dc, font, k.ink, t, &mut q, DT_SINGLELINE | DT_CALCRECT); q.right };
     let l = r.left + if before.is_empty() { 0 } else { wide(&before) }; let q = RECT { left: l, right: (l + wide(&word)).min(r.right), ..*r }; if q.right <= q.left { return; } c.round(&q, z(3), if here { k.soft } else { k.hot }); super::text(c.dc, font, if here { k.back } else { k.ink }, &word, &mut q.clone(), how);
 }
 /// Where the word is, from the top of the page.
